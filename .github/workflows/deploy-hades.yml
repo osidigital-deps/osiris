@@ -1,11 +1,19 @@
-# Deploy to hades on every push to master.
+# Retired, 2026-12-13 - hades' app tier is stopped, PSR is production now.
+# See deploy-psr-containers.yml / deploy-psr-static.yml and
+# AWSCCInfra/runbooks/migrate-plane-hades-to-psr.md (Phase 5/6). Kept as
+# workflow_dispatch-only (no push trigger) for as long as hades' data tier
+# stays up for rollback (Phase 7 decommission removes it for good) - the
+# commands and deploy.sh below are unchanged, so a manual run still works
+# exactly as it did before the migration.
+#
+# Original description, still accurate for a manual run:
 #
 # master is the deployed branch of this fork: whatever is on master is what runs
 # on hades (EC2 i-0f0cde44eb167a329, account 736969241603, ap-south-2). This
-# workflow is automatic, not manual, because the owner asked for every push to
-# master to go live; the safety net is inside deployments/hades/deploy.sh
-# (pg_dump and compose backup first, migrator must exit 0 before api is
-# recreated, HTTP health check, automatic rollback of the images on failure).
+# workflow was automatic on every push to master; the safety net is inside
+# deployments/hades/deploy.sh (pg_dump and compose backup first, migrator
+# must exit 0 before api is recreated, HTTP health check, automatic
+# rollback of the images on failure).
 #
 # How it reaches hades: GitHub OIDC -> IAM role plane-gha-deploy (no access
 # keys; trust is locked to this repo's master branch; the role can only run
@@ -17,12 +25,10 @@
 # concurrency: deploys queue and are never cancelled. Cancelling the GitHub job
 # would not stop the command already running on hades, and two deploys at once
 # would fight over the compose file (deploy.sh also holds a lock on hades).
-name: Deploy to hades
+name: Deploy to hades (retired - manual only)
 
 on:
-  push:
-    branches: [master]
-  workflow_dispatch: # redeploy the current master by hand
+  workflow_dispatch: # manual only - see the retirement note above
 
 permissions:
   id-token: write

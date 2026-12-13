@@ -1,0 +1,112 @@
+# Deploy the static tier (web, admin) to PSR's CloudFront + S3 on every push
+# to master.
+#
+# web and admin both run ssr: false (react-router.config.ts) - pure client
+# bundles, no server needed, so there is nothing to run on the box for this
+# tier at all: build -> S3 sync -> CloudFront invalidate, matching exactly
+# how Phase 4 published them by hand. See
+# AWSCCInfra/runbooks/migrate-plane-hades-to-psr.md (Phase 4 and Phase 6).
+#
+# admin is NOT its own distribution. It was originally given one
+# (plane-admin-702024837763 / EFW9Z479BSXM7), but that made every admin
+# sign-in a cross-origin POST, which broke CSRF - fixed in Phase 4 by
+# folding admin into web's own distribution at /god-mode/* instead. This
+# workflow follows that fix: admin builds with VITE_ADMIN_BASE_PATH=/god-mode
+# and syncs into the WEB bucket under a god-mode/ prefix, never the orphaned
+# admin bucket/distribution.
+#
+# Both apps are built in the same job, against the one real CloudFront
+# domain (d3go7t1io89c7p.cloudfront.net) for every VITE_*_BASE_URL - there
+# is only one production domain here, unlike a setup with separate
+# api/web hostnames.
+#
+# How it reaches the box: none - this tier never touches the EC2 instance.
+# GitHub OIDC -> IAM role plane-gha-deploy (same role as the container-tier
+# workflow, same trust) -> s3 sync + cloudfront:CreateInvalidation, scoped
+# to the web bucket/distribution only. Role from the plane-gha-deploy-psr
+# CloudFormation stack in AWSCCInfra/iac/plane-gha-deploy-psr.yaml.
+name: Deploy to PSR (static)
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: production-deploy-plane-psr-static
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  AWS_ROLE_ARN: arn:aws:iam::702024837763:role/plane-gha-deploy
+  WEB_BUCKET: plane-web-702024837763
+  WEB_DISTRIBUTION_ID: E3QHVSM7SI7LKN
+  PROD_URL: https://d3go7t1io89c7p.cloudfront.net
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web
+        env:
+          VITE_API_BASE_URL: ${{ env.PROD_URL }}
+          VITE_WEB_BASE_URL: ${{ env.PROD_URL }}
+          VITE_LIVE_BASE_URL: ${{ env.PROD_URL }}
+          VITE_SPACE_BASE_URL: ${{ env.PROD_URL }}
+          VITE_ADMIN_BASE_URL: ${{ env.PROD_URL }}
+          VITE_ADMIN_BASE_PATH: /god-mode
+        run: pnpm turbo run build --filter=web
+
+      - name: Build admin
+        env:
+          VITE_API_BASE_URL: ${{ env.PROD_URL }}
+          VITE_WEB_BASE_URL: ${{ env.PROD_URL }}
+          VITE_LIVE_BASE_URL: ${{ env.PROD_URL }}
+          VITE_SPACE_BASE_URL: ${{ env.PROD_URL }}
+          VITE_ADMIN_BASE_URL: ${{ env.PROD_URL }}
+          VITE_ADMIN_BASE_PATH: /god-mode
+        run: pnpm turbo run build --filter=admin
+
+      - name: AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: plane-deploy-psr-static-${{ github.run_id }}
+
+      - name: Sync web
+        run: |
+          aws s3 sync apps/web/build/client/ "s3://${WEB_BUCKET}/" \
+            --delete --exclude "god-mode/*"
+
+      - name: Sync admin (under /god-mode on the web bucket)
+        run: |
+          aws s3 sync apps/admin/build/client/ "s3://${WEB_BUCKET}/god-mode/" --delete
+
+      - name: Invalidate CloudFront
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "$WEB_DISTRIBUTION_ID" \
+            --paths "/*"
+
+      - name: Summary
+        if: success()
+        run: |
+          echo "Deployed \`${GITHUB_SHA:0:7}\` to PSR static tier (web + admin, ${PROD_URL})." >> "$GITHUB_STEP_SUMMARY"
