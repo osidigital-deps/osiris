@@ -31,6 +31,7 @@ import {
   LEAD_COLORS,
   LEVEL_COLORS,
   LEVEL_LABELS,
+  MIXED_COLOR,
   UNDATED,
   addDays,
   bucketLabel,
@@ -495,6 +496,13 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
             </span>
           ))}
         </span>
+        <span className="flex items-center gap-1 pr-1.5">
+          <span
+            className="inline-block h-3 w-4 rounded-sm border border-subtle"
+            style={{ backgroundColor: MIXED_COLOR[dark ? "dark" : "light"] }}
+          />
+          <span className="text-caption-sm-medium text-secondary">✓ both overdue and done on time</span>
+        </span>
         <span className="flex items-center gap-1">
           <LeadBadge count={1} dark={dark} />
           leading 1, not doing it
@@ -509,8 +517,8 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           were done (last 12 months), unless they never had a start or due date. Cancelled and on-hold items don&apos;t
           count. Overdue work counts until today and turns the cell red, darker the longer it is missed; work finished
           late stays red up to the day it was done. Work finished on or before its due date turns the day it was done
-          green, darker the earlier. Work they lead but aren&apos;t doing is counted apart. Click a cell to tick items
-          off or add a task.
+          green, darker the earlier. A cell with both overdue and on-time work turns amber instead of hiding either one.
+          Work they lead but aren&apos;t doing is counted apart. Click a cell to tick items off or add a task.
         </span>
       </div>
 

@@ -16,6 +16,7 @@ import {
   LEAD_COLORS,
   LEVEL_COLORS,
   LEVEL_LABELS,
+  MIXED_COLOR,
   UNDATED,
   bucketTitle,
   cellLook,
@@ -128,6 +129,7 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
             />
             <Scale label="Red: overdue, darker the longer it is missed" colors={LATE_COLORS[mode].slice(1)} />
             <Scale label="Green ✓: done on time, darker the earlier" colors={EARLY_COLORS[mode].slice(1)} />
+            <Scale label="Amber ✓: both overdue and done on time" colors={[MIXED_COLOR[mode]]} />
             <span className="flex items-center gap-1.5">
               <LeadMark count={1} dark={dark} /> leading 1, not doing it
             </span>

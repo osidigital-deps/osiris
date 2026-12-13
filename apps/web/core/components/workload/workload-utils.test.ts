@@ -25,6 +25,7 @@ import {
   LATE_COLORS,
   LEVEL_COLORS,
   EARLY_COLORS,
+  MIXED_COLOR,
   lateLevel,
   loadLevel,
   mondayOf,
@@ -381,7 +382,7 @@ describe("adding from a column", () => {
 describe("cellLook", () => {
   const days = buildBuckets("day", "2026-11-30", 7);
 
-  it("is blank when free, blue for load, red when late wins over green", () => {
+  it("is blank when free, blue for load, amber when late and green overlap in the same cell", () => {
     const due = { ...item("late", "2026-11-23", "2026-11-25", ["ann"]) };
     const early = { ...item("early", "2026-11-30", "2026-12-04", ["ann"]), completed_on: "2026-12-01" };
     const load = computeLoad([item("a", "2026-12-03", "2026-12-03", ["ann"]), due, early], ["ann"], days, TODAY);
@@ -390,14 +391,36 @@ describe("cellLook", () => {
       peak: 1,
       late: 0,
       early: 0,
+      mixed: false,
       fill: LEVEL_COLORS.light[1],
     });
-    // the early finish on 1 Dec is green; on 2 Dec the overdue item turns it red
-    expect(cellLook(load.ann.cells["2026-12-01"], false)).toMatchObject({
-      late: lateLevel(load.ann.cells["2026-12-01"].lateBy),
+    // "due" is still open and overdue through today, so it is already late on 1 Dec too, the same day "early"
+    // was finished on time: both land in the same cell, so it turns amber rather than letting red hide green
+    const cell = load.ann.cells["2026-12-01"];
+    expect(cell.lateIds).toContain("late");
+    expect(cell.onTimeIds).toContain("early");
+    expect(cellLook(cell, false)).toMatchObject({
+      late: lateLevel(cell.lateBy),
+      early: earlyLevel(cell.earlyBy),
+      mixed: true,
+      fill: MIXED_COLOR.light,
     });
-    const finished = cellLook(load.ann.cells["2026-12-01"], true);
-    expect(finished.fill).toBe(finished.late ? LATE_COLORS.dark[finished.late] : EARLY_COLORS.dark[finished.early]);
+    const finished = cellLook(cell, true);
+    expect(finished.mixed).toBe(true);
+    expect(finished.fill).toBe(MIXED_COLOR.dark);
     expect(cellLook(undefined, false)).toMatchObject({ peak: 0, led: 0, fill: undefined });
+  });
+
+  it("stays red when a cell is only late, and green when only on time", () => {
+    const due = { ...item("late", "2026-11-28", "2026-11-29", ["ann"]) };
+    const load = computeLoad([due], ["ann"], days, TODAY);
+    expect(cellLook(load.ann.cells["2026-12-01"], false)).toMatchObject({ mixed: false, fill: LATE_COLORS.light[1] });
+
+    const onTime = { ...item("on-time", "2026-11-30", "2026-12-04", ["ann"]), completed_on: "2026-12-01" };
+    const onlyEarly = computeLoad([onTime], ["ann"], days, TODAY);
+    expect(cellLook(onlyEarly.ann.cells["2026-12-01"], false)).toMatchObject({
+      mixed: false,
+      fill: EARLY_COLORS.light[3],
+    });
   });
 });

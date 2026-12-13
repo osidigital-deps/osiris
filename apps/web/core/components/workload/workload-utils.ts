@@ -384,12 +384,27 @@ export const earlyLevel = (workingDaysEarly: number | null): number => {
 export const EARLY_LABELS = ["", "on the day", "1–2d", "3–5d", "≤2w", "2w+"];
 
 /** A column where someone finished work on or before its due date turns green, darker the earlier it was
- * done (red still wins when something in it is late). One green ramp per mode, checked with the palette
- * validator like the red one. Green cells also carry a check mark, so red and green differ without colour. */
+ * done (amber wins when something in the same column is also overdue; see MIXED_COLOR). One green ramp per
+ * mode, checked with the palette validator like the red one. Green cells also carry a check mark, so red and
+ * green differ without colour. */
 export const EARLY_COLORS = {
   light: ["transparent", "#6cc283", "#3fa85c", "#2b8a46", "#1d6c35", "#0f4a22"],
   dark: ["transparent", "#1d6b36", "#28894a", "#38a95d", "#6cc988", "#a9e3b8"],
 } as const;
+
+/** A column holding both overdue work and work finished on time turns amber instead of letting red hide the
+ * on-time items (it still carries the check mark, so the on-time side stays visible). One flat tone per mode,
+ * not a ramp: "mixed" is a yes/no condition, not a severity. Checked against the red and green ramps with the
+ * palette validator (worst cross-pair ΔE 13.1-24.4 normal vision, clear of the 15 floor; deutan/protan land in
+ * the 6-8 "legal with secondary encoding" band, which the check mark supplies):
+ *   node dataviz/scripts/validate_palette.js "#d8443a,#c3a51e,#2b8a46" --mode light --pairs all
+ *   node dataviz/scripts/validate_palette.js "#df4a3f,#d4b434,#38a95d" --mode dark --pairs all
+ * (the red/green pair itself warns in dark mode independently of this addition). */
+export const MIXED_COLOR = { light: "#c3a51e", dark: "#d4b434" } as const;
+
+/** Text on an amber mixed cell: dark ink clears 4.5:1 in both modes (white does not reach 3:1), so it never
+ * switches with the surface. */
+export const MIXED_INK = "#10213a";
 
 const workingDays = (count: number) => (count === 1 ? "1 working day" : `${count} working days`);
 
@@ -421,34 +436,44 @@ export type TCellLook = {
   led: number;
   /** 1–5 on the red overdue scale, 0 when nothing is late */
   late: number;
-  /** 1–5 on the green on-time scale, 0 when nothing was done on time (or red wins) */
+  /** 1–5 on the green on-time scale, 0 when nothing was done on time */
   early: number;
+  /** both late and early are set: the fill is amber, not red */
+  mixed: boolean;
   /** cell background, undefined for a free cell */
   fill?: string;
   /** text colour on that background */
   ink?: string;
 };
 
-/** How a cell looks: red for overdue work (darker the longer), else green for work done on time (darker the
- * earlier), else blue for how much is on. The desktop grid and the phone cards share it. */
+/** How a cell looks: amber when it holds both overdue and on-time work, else red for overdue (darker the
+ * longer), else green for work done on time (darker the earlier), else blue for how much is on. The desktop
+ * grid and the phone cards share it. */
 export const cellLook = (cell: TCell | undefined, dark: boolean): TCellLook => {
   const peak = cell?.peak ?? 0;
   const led = cell?.ledIds.length ?? 0;
   const level = loadLevel(peak);
   const late = lateLevel(cell?.lateBy ?? 0);
   const onTime = cell?.onTimeIds.length ?? 0;
-  const early = late ? 0 : earlyLevel(onTime ? (cell?.earlyBy ?? 0) : null);
+  const early = earlyLevel(onTime ? (cell?.earlyBy ?? 0) : null);
+  const mixed = late > 0 && early > 0;
   const mode = dark ? "dark" : "light";
-  const fill = late
-    ? LATE_COLORS[mode][late]
-    : early
-      ? EARLY_COLORS[mode][early]
-      : level
-        ? LEVEL_COLORS[mode][level]
-        : undefined;
-  const lightText = late || early ? lateTextIsLight(late || early, dark) : levelTextIsLight(level, dark);
-  const darkInk = late ? "#2b0b08" : early ? "#08240f" : "#10213a";
-  return { peak, led, late, early, fill, ink: fill ? (lightText ? "#ffffff" : darkInk) : undefined };
+  const fill = mixed
+    ? MIXED_COLOR[mode]
+    : late
+      ? LATE_COLORS[mode][late]
+      : early
+        ? EARLY_COLORS[mode][early]
+        : level
+          ? LEVEL_COLORS[mode][level]
+          : undefined;
+  const lightText = mixed
+    ? false
+    : late || early
+      ? lateTextIsLight(late || early, dark)
+      : levelTextIsLight(level, dark);
+  const darkInk = mixed ? MIXED_INK : late ? "#2b0b08" : early ? "#08240f" : "#10213a";
+  return { peak, led, late, early, mixed, fill, ink: fill ? (lightText ? "#ffffff" : darkInk) : undefined };
 };
 
 /** The header band above the columns: months over days and weeks, years over months. */
