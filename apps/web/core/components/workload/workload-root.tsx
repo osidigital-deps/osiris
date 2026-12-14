@@ -22,11 +22,15 @@ import { useNarrowScreen } from "@/hooks/use-narrow-screen";
 import { leaveService } from "@/services/leave.service";
 import { workloadService } from "@/services/workload.service";
 // local
+import type { TAwayLook } from "./away-look";
+import { AWAY_COLORS, AWAY_LETTERS, AWAY_LOOKS, awayStyle, readLook, saveLook } from "./away-look";
+import type { THolidayDraft } from "./holiday-dialog";
+import { HolidayDialog } from "./holiday-dialog";
 import { LeaveCalendar } from "./leave-calendar";
 import type { TLeaveDraft } from "./leave-dialog";
 import { LeaveDialog } from "./leave-dialog";
 import type { TLeave } from "./leave-utils";
-import { daysOff, leaveDates, leaveRange, leavesBetween } from "./leave-utils";
+import { awayCounts, awayOn, holidayNames, leaveDates, leaveRange, leavesBetween, runLength } from "./leave-utils";
 import type { TMobileUnit } from "./workload-mobile";
 import { MOBILE_COUNT, WorkloadMobile } from "./workload-mobile";
 import { WorkloadPanel } from "./workload-panel";
@@ -146,6 +150,8 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
 
   const [view, setView] = useState<"load" | "calendar">("load");
   const [draft, setDraft] = useState<TLeaveDraft | null>(null);
+  const [holidayDraft, setHolidayDraft] = useState<THolidayDraft | null>(null);
+  const [look, setLook] = useState<TAwayLook>(readLook);
 
   const [unit, setUnit] = useState<TWorkloadUnit>(readUnit);
   const [start, setStart] = useState(() => viewStart(readUnit(), today));
@@ -182,6 +188,10 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     leaveService.list(workspaceSlug)
   );
   const offDates = useMemo(() => leaveDates(leaves ?? []), [leaves]);
+  const { data: holidays, mutate: mutateHolidays } = useSWR(`HOLIDAYS_${workspaceSlug}`, () =>
+    leaveService.listHolidays(workspaceSlug)
+  );
+  const holidayDays = useMemo(() => holidayNames(holidays ?? []), [holidays]);
 
   const buckets = useMemo(
     () => (narrow ? buildBuckets(mobileUnit, mobileStart, MOBILE_COUNT[mobileUnit]) : buildBuckets(unit, start)),
@@ -301,7 +311,9 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     setDraft({ leave, date, memberId: isAdmin ? (memberId ?? me) : me });
   };
 
-  const hoverOff = hover ? daysOff(load[hover.memberId]?.cells[hover.bucketKey], offDates[hover.memberId]) : 0;
+  const hoverAway = hover
+    ? awayCounts(load[hover.memberId]?.cells[hover.bucketKey], offDates[hover.memberId], holidayDays)
+    : { leave: 0, holiday: 0 };
   const hoverCell = hover ? load[hover.memberId]?.cells[hover.bucketKey] : undefined;
   const hoverIds = hoverCell ? [...new Set([...hoverCell.lateIds, ...hoverCell.onTimeIds, ...hoverCell.itemIds])] : [];
   const hoverBucket = hover ? buckets.find((bucket) => bucket.key === hover.bucketKey) : undefined;
@@ -332,6 +344,38 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     <Button variant="secondary" size="sm" onClick={() => openLeave(today)}>
       <Plus className="size-3.5" /> Add leave
     </Button>
+  );
+
+  const addHolidayButton = isAdmin && (
+    <Button
+      variant="secondary"
+      size="sm"
+      onClick={() => {
+        if (narrow) setSelected(null);
+        setHolidayDraft({ date: today });
+      }}
+    >
+      <Plus className="size-3.5" /> Add holiday
+    </Button>
+  );
+
+  const lookPicker = (
+    <select
+      value={look}
+      onChange={(event) => {
+        const next = event.target.value as TAwayLook;
+        setLook(next);
+        saveLook(next);
+      }}
+      aria-label="How leave and holidays look"
+      className="rounded-md border border-subtle bg-transparent px-2 py-1 text-caption-md-medium text-secondary"
+    >
+      {AWAY_LOOKS.map((option) => (
+        <option key={option.key} value={option.key}>
+          {option.label}
+        </option>
+      ))}
+    </select>
   );
 
   const projectFilter = (
@@ -397,7 +441,17 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     </>
   );
 
-  const dialog = draft && (
+  const holidayDialog = holidayDraft && (
+    <HolidayDialog
+      key={holidayDraft.holiday?.id ?? holidayDraft.date}
+      workspaceSlug={workspaceSlug}
+      draft={holidayDraft}
+      onClose={() => setHolidayDraft(null)}
+      onSaved={() => mutateHolidays()}
+    />
+  );
+
+  const leaveDialog = draft && (
     <LeaveDialog
       key={draft.leave?.id ?? `${draft.memberId}_${draft.date}`}
       workspaceSlug={workspaceSlug}
@@ -410,6 +464,12 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
       onSaved={() => mutateLeaves()}
     />
   );
+  const dialog = (
+    <>
+      {leaveDialog}
+      {holidayDialog}
+    </>
+  );
 
   // the leave behind the selected cell, with a way to change it
   const selectedLeave =
@@ -418,10 +478,32 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           (leave) => leave.member_id === selected.memberId
         )
       : [];
+  const selectedHolidays = selectedBucket
+    ? (holidays ?? []).filter(
+        (holiday) => holiday.start_date <= selectedBucket.end && holiday.end_date >= selectedBucket.start
+      )
+    : [];
   const leaveStrip = selected &&
     selectedBucket &&
-    (selectedLeave.length > 0 || isAdmin || selected.memberId === currentUser?.id) && (
+    (selectedLeave.length > 0 || selectedHolidays.length > 0 || isAdmin || selected.memberId === currentUser?.id) && (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-subtle px-3 py-1.5 text-caption-sm-regular">
+        {selectedHolidays.map((holiday) => (
+          <span key={holiday.id} className="text-secondary">
+            Holiday: {holiday.name} ({leaveRange(holiday)})
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (narrow) setSelected(null);
+                  setHolidayDraft({ holiday, date: holiday.start_date });
+                }}
+                className="ml-1 text-accent-primary hover:underline"
+              >
+                Edit
+              </button>
+            )}
+          </span>
+        ))}
         {selectedLeave.map((leave) => (
           <span key={leave.id} className="text-secondary">
             On leave {leaveRange(leave)}
@@ -482,19 +564,22 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           {viewTabs}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {peopleFilter}
+            {lookPicker}
+            {addHolidayButton}
             {addLeaveButton}
           </div>
         </div>
         <LeaveCalendar
-          leaves={(leaves ?? []).filter(
-            (leave) =>
-              allPeople.includes(leave.member_id) &&
-              (pickedPeople.length === 0 || pickedPeople.includes(leave.member_id))
-          )}
+          people={pickedPeople.length === 0 ? allPeople : allPeople.filter((id) => pickedPeople.includes(id))}
           name={name}
-          canEdit={canEdit}
-          onAdd={(date) => openLeave(date)}
+          leaves={leaves ?? []}
+          holidays={holidays ?? []}
+          look={look}
+          isAdmin={isAdmin}
+          currentUserId={currentUser?.id}
+          onAdd={(date, memberId) => openLeave(date, memberId)}
           onEdit={(leave) => openLeave(leave.start_date, leave.member_id, leave)}
+          onHoliday={(date, holiday) => setHolidayDraft({ date, holiday })}
           today={today}
         />
         {dialog}
@@ -519,9 +604,13 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
             <>
               {viewTabs}
               {addLeaveButton}
+              {addHolidayButton}
+              {lookPicker}
               {filters}
             </>
           }
+          look={look}
+          holidayDays={holidayDays}
           offDates={offDates}
           people={people}
           load={load}
@@ -608,6 +697,8 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
         </span>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {filters}
+          {lookPicker}
+          {addHolidayButton}
           {addLeaveButton}
         </div>
       </div>
@@ -661,12 +752,17 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           <LeadBadge count={1} dark={dark} />
           leading 1, not doing it
         </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-flex h-3 w-4 items-center justify-center rounded-sm bg-layer-3 text-caption-xs-medium">
-            L
+        {(["leave", "holiday"] as const).map((kind) => (
+          <span key={kind} className="flex items-center gap-1">
+            <span
+              className="inline-flex h-3 w-4 items-center justify-center rounded-sm text-caption-xs-medium"
+              style={awayStyle(kind, look)}
+            >
+              {look === "stripes" ? "" : AWAY_LETTERS[kind]}
+            </span>
+            {kind === "leave" ? "on leave" : "holiday"}
           </span>
-          on leave
-        </span>
+        ))}
         <span>
           {unit === "day"
             ? "Per day."
@@ -706,7 +802,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                   rowSpan={2}
                   className="sticky top-0 z-10 border-b border-subtle bg-surface-1 px-1 py-1.5 text-center align-bottom text-caption-sm-medium text-tertiary"
                   style={{ minWidth: TODAY_WIDTH, width: TODAY_WIDTH }}
-                  title="Work items running today: doing, and leading (★); L: on leave"
+                  title="Work items running today: doing, and leading (★); L: on leave, H: holiday"
                 >
                   Today
                 </th>
@@ -729,7 +825,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                     <th
                       key={bucket.key}
                       scope="col"
-                      title={bucketTitle(unit, bucket)}
+                      title={`${bucketTitle(unit, bucket)}${unit === "day" && holidayDays[bucket.start] ? ` · ${holidayDays[bucket.start]}` : ""}`}
                       className={`font-normal sticky top-6 z-10 border-b border-subtle px-0 py-1 text-center ${
                         startsGroup(bucket) ? "border-l" : ""
                       } ${isToday ? "bg-accent-primary/10 text-accent-primary" : weekend ? "bg-layer-3 text-placeholder" : "bg-surface-1 text-tertiary"}`}
@@ -754,6 +850,15 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                 const member = getUserDetails(memberId);
                 const memberLoad = load[memberId];
                 const undated = memberLoad?.undatedIds.length ?? 0;
+                const todayAway = awayOn(today, offDates[memberId], holidayDays);
+                // days view: why this person is away on each column, so days in a row can join into a bar
+                const awayKeys =
+                  unit === "day"
+                    ? buckets.map((bucket) => {
+                        const reason = awayOn(bucket.start, offDates[memberId], holidayDays);
+                        return reason ? `${reason.kind} ${reason.label}` : null;
+                      })
+                    : [];
                 return (
                   <tr key={memberId}>
                     <th
@@ -789,9 +894,13 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                       }, leading ${memberLoad?.today.leading ?? 0}`}
                     >
                       <span className="inline-flex items-center gap-1">
-                        {offDates[memberId]?.has(today) && (
-                          <span className="rounded-sm bg-layer-3 px-1" title="On leave today">
-                            L
+                        {todayAway && (
+                          <span
+                            className="rounded-sm px-1 text-white"
+                            style={{ backgroundColor: AWAY_COLORS[todayAway.kind] }}
+                            title={todayAway.kind === "leave" ? "On leave today" : todayAway.label}
+                          >
+                            {AWAY_LETTERS[todayAway.kind]}
                           </span>
                         )}
                         <span
@@ -803,20 +912,23 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                                 : ""
                           }
                         >
-                          {memberLoad?.today.doing ||
-                            (memberLoad?.today.leading || offDates[memberId]?.has(today) ? "" : "–")}
+                          {memberLoad?.today.doing || (memberLoad?.today.leading || todayAway ? "" : "–")}
                         </span>
                         {!!memberLoad?.today.leading && <LeadBadge count={memberLoad.today.leading} dark={dark} />}
                       </span>
                     </td>
-                    {buckets.map((bucket) => {
+                    {buckets.map((bucket, index) => {
                       const cell = memberLoad?.cells[bucket.key];
                       // red for overdue, else green for done on time, else blue for load
                       const { peak, led, early, fill, ink } = cellLook(cell, dark);
                       const level = loadLevel(peak);
-                      const off = daysOff(cell, offDates[memberId]);
-                      // a day away shows L in place of the work; longer columns keep the work and note the days off
-                      const away = unit === "day" && off > 0;
+                      const off = awayCounts(cell, offDates[memberId], holidayDays);
+                      // a day away is drawn in place of the work; longer columns keep the work and note the days off
+                      const away = unit === "day" ? awayOn(bucket.start, offDates[memberId], holidayDays) : null;
+                      const bar = away && look === "bars";
+                      const joinsLeft = bar && index > 0 && awayKeys[index - 1] === awayKeys[index];
+                      const joinsRight = bar && awayKeys[index + 1] === awayKeys[index];
+                      const run = bar ? runLength(awayKeys, index) : 0;
                       const lateCount = cell?.lateIds.length ?? 0;
                       const onTime = cell?.onTimeIds.length ?? 0;
                       const weekend = unit === "day" && !isWorkingDay(bucket.start);
@@ -826,7 +938,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                       return (
                         <td
                           key={bucket.key}
-                          className={`border-b border-subtle p-px ${shade} ${startsGroup(bucket) ? "border-l" : ""}`}
+                          className={`border-b border-subtle py-px ${joinsLeft ? "pl-0" : "pl-px"} ${joinsRight ? "pr-0" : "pr-px"} ${shade} ${startsGroup(bucket) && !joinsLeft ? "border-l" : ""}`}
                         >
                           <button
                             type="button"
@@ -834,7 +946,13 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                               peak ? `up to ${peak} work ${peak === 1 ? "item" : "items"} at once` : "free"
                             }${lateCount ? `, ${lateCount} late, up to ${cell?.lateBy} working days` : ""}${
                               onTime ? `, ${onTime} done on time` : ""
-                            }${off ? (away ? ", on leave" : `, ${off} working days on leave`) : ""}${led ? `, leading ${led}` : ""}`}
+                            }${
+                              away
+                                ? away.kind === "leave"
+                                  ? ", on leave"
+                                  : `, holiday: ${away.label}`
+                                : `${off.leave ? `, ${off.leave} working days on leave` : ""}${off.holiday ? `, ${off.holiday} holidays` : ""}`
+                            }${led ? `, leading ${led}` : ""}`}
                             onClick={() => setSelected(isSelected ? null : { memberId, bucketKey: bucket.key })}
                             onMouseEnter={(event) => {
                               const box = event.currentTarget.getBoundingClientRect();
@@ -851,14 +969,24 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                             onMouseLeave={() => setHover(null)}
                             className={`relative flex h-9 w-full items-center justify-center rounded-sm text-caption-xs-medium ${
                               isSelected ? "ring-2 ring-accent-strong ring-offset-1" : ""
-                            } ${away ? "border border-strong bg-layer-3 font-semibold text-primary" : containsToday(bucket) && level === 0 ? "bg-accent-primary/5" : ""}`}
-                            style={away ? undefined : { backgroundColor: fill, color: ink }}
+                            } ${away ? "font-semibold" : containsToday(bucket) && level === 0 ? "bg-accent-primary/5" : ""} ${joinsLeft ? "rounded-l-none" : ""} ${joinsRight ? "rounded-r-none" : ""} ${run > 1 ? "z-[1]" : ""}`}
+                            style={away ? awayStyle(away.kind, look) : { backgroundColor: fill, color: ink }}
                           >
                             {/* with a lead badge in the corner, the number moves left so the two don't touch */}
                             <span className={`${unit === "week" && peak ? "-mt-1" : ""} ${led && peak ? "pr-4" : ""}`}>
                               {/* a check on green, so on time and late differ without colour */}
                               {away ? (
-                                "L"
+                                // a bar's word spreads over its whole run; a lone day has room for a letter only
+                                look === "badges" || (bar && run === 1) ? (
+                                  AWAY_LETTERS[away.kind]
+                                ) : run > 1 ? (
+                                  <span
+                                    className="pointer-events-none absolute top-1/2 left-0 -translate-y-1/2 truncate px-1 text-center"
+                                    style={{ width: run * cellWidth - 4 }}
+                                  >
+                                    {away.label}
+                                  </span>
+                                ) : null
                               ) : (
                                 <>
                                   {early ? "✓" : ""}
@@ -867,13 +995,21 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                               )}
                             </span>
                             {!!led && <LeadBadge count={led} dark={dark} className="absolute top-0.5 right-0.5" />}
-                            {!away && off > 0 && (
-                              <span
-                                aria-hidden
-                                className="absolute top-0.5 left-0.5 rounded-sm bg-layer-3 px-0.5 leading-none text-secondary"
-                                style={{ fontSize: 9 }}
-                              >
-                                {off}L
+                            {!away && (off.leave > 0 || off.holiday > 0) && (
+                              <span aria-hidden className="absolute top-0.5 left-0.5 flex gap-px leading-none">
+                                {(["leave", "holiday"] as const).map(
+                                  (kind) =>
+                                    off[kind] > 0 && (
+                                      <span
+                                        key={kind}
+                                        className="rounded-sm px-0.5 text-white"
+                                        style={{ fontSize: 9, backgroundColor: AWAY_COLORS[kind] }}
+                                      >
+                                        {off[kind]}
+                                        {AWAY_LETTERS[kind]}
+                                      </span>
+                                    )
+                                )}
                               </span>
                             )}
                             {unit === "week" && cell && peak > 0 && (
@@ -910,9 +1046,18 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           >
             <div className="text-caption-sm-medium text-primary">{name(hover.memberId)}</div>
             <div className="text-tertiary">{bucketTitle(unit, hoverBucket)}</div>
-            {hoverOff > 0 && (
+            {hoverAway.holiday > 0 && (
               <div className="mt-1 text-primary">
-                {unit === "day" ? "On leave" : `${hoverOff} working ${hoverOff === 1 ? "day" : "days"} on leave`}
+                {unit === "day"
+                  ? `Holiday: ${holidayDays[hoverBucket.start]}`
+                  : `${hoverAway.holiday} holiday ${hoverAway.holiday === 1 ? "day" : "days"}`}
+              </div>
+            )}
+            {hoverAway.leave > 0 && (
+              <div className="mt-1 text-primary">
+                {unit === "day"
+                  ? "On leave"
+                  : `${hoverAway.leave} working ${hoverAway.leave === 1 ? "day" : "days"} on leave`}
               </div>
             )}
             <div className="mt-1 text-secondary">{explainCell(unit, hoverCell, hoverBucket)}</div>

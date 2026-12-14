@@ -44,6 +44,8 @@ from plane.app.views import (
     WorkloadEndpoint,
     LeaveDetailEndpoint,
     LeaveEndpoint,
+    HolidayDetailEndpoint,
+    HolidayEndpoint,
     TimesheetReportEndpoint,
     TimesheetSummaryEndpoint,
     TimesheetReviewEndpoint,
@@ -278,6 +280,8 @@ urlpatterns = [
     # fork: team leave
     path("workspaces/<str:slug>/leaves/", LeaveEndpoint.as_view(), name="workspace-leaves"),
     path("workspaces/<str:slug>/leaves/<uuid:pk>/", LeaveDetailEndpoint.as_view(), name="workspace-leave"),
+    path("workspaces/<str:slug>/holidays/", HolidayEndpoint.as_view(), name="workspace-holidays"),
+    path("workspaces/<str:slug>/holidays/<uuid:pk>/", HolidayDetailEndpoint.as_view(), name="workspace-holiday"),
     # timesheets (fork): one week per person per workspace
     path(
         "workspaces/<str:slug>/timesheets/week/",

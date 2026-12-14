@@ -9,7 +9,9 @@ import { observer } from "mobx-react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Avatar } from "@plane/ui";
 // local
-import { daysOff } from "./leave-utils";
+import type { TAwayLook } from "./away-look";
+import { AWAY_COLORS, AWAY_LETTERS, awayStyle } from "./away-look";
+import { awayCounts, awayOn } from "./leave-utils";
 import type { TBucket, TMemberLoad } from "./workload-utils";
 import {
   EARLY_COLORS,
@@ -51,6 +53,10 @@ type Props = {
   people: string[];
   /** each person's working days of leave */
   offDates: Record<string, Set<string>>;
+  /** the holiday on each working day that has one */
+  holidayDays: Record<string, string>;
+  /** bars need neighbouring days in a row, so the phone draws them as letters */
+  look: TAwayLook;
   load: Record<string, TMemberLoad>;
   name: (id: string) => string;
   avatar: (id: string) => string;
@@ -136,7 +142,7 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
             <span className="flex items-center gap-1.5">
               <LeadMark count={1} dark={dark} /> leading 1, not doing it
             </span>
-            <span>L: on leave. 2L on a week: two working days off.</span>
+            <span>Orange L: on leave. Purple H: holiday. 2L on a week: two working days off.</span>
             <span>
               {unit === "day" ? "Each square is a day." : "Each square is a week, showing its busiest day."} Tap one to
               tick work off or add a task.
@@ -153,6 +159,7 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
           {people.map((memberId) => {
             const memberLoad = load[memberId];
             const undated = memberLoad?.undatedIds.length ?? 0;
+            const todayAway = awayOn(today, props.offDates[memberId], props.holidayDays);
             const doing = memberLoad?.today.doing ?? 0;
             const late = memberLoad?.today.late ?? 0;
             const leading = memberLoad?.today.leading ?? 0;
@@ -167,8 +174,11 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                     </div>
                     <div className="text-caption-sm-regular text-tertiary">
                       Today{" "}
-                      {props.offDates[memberId]?.has(today) ? (
-                        <span className="text-primary">on leave{doing ? ` · ${doing} open` : ""}</span>
+                      {todayAway ? (
+                        <span className="text-primary">
+                          {todayAway.kind === "leave" ? "on leave" : todayAway.label}
+                          {doing ? ` · ${doing} open` : ""}
+                        </span>
                       ) : (
                         <span className={doing ? "text-primary" : ""}>{doing ? `doing ${doing}` : "free"}</span>
                       )}
@@ -208,26 +218,22 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                     const weekend = unit === "day" && !isWorkingDay(bucket.start);
                     const isSelected = selected?.memberId === memberId && selected?.bucketKey === bucket.key;
                     const lateCount = cell?.lateIds.length ?? 0;
-                    const off = daysOff(cell, props.offDates[memberId]);
-                    const away = unit === "day" && off > 0;
+                    const off = awayCounts(cell, props.offDates[memberId], props.holidayDays);
+                    const away =
+                      unit === "day" ? awayOn(bucket.start, props.offDates[memberId], props.holidayDays) : null;
+                    const awayLook = props.look === "stripes" ? "stripes" : "badges";
                     return (
                       <button
                         key={bucket.key}
                         type="button"
                         aria-label={`${props.name(memberId)}, ${bucketTitle(unit, bucket)}: ${
                           look.peak ? `up to ${look.peak} at once` : "free"
-                        }${off ? (away ? ", on leave" : `, ${off} days on leave`) : ""}${lateCount ? `, ${lateCount} late` : ""}${look.led ? `, leading ${look.led}` : ""}`}
+                        }${away ? (away.kind === "leave" ? ", on leave" : `, holiday: ${away.label}`) : ""}${!away && off.leave ? `, ${off.leave} days on leave` : ""}${!away && off.holiday ? `, ${off.holiday} holidays` : ""}${lateCount ? `, ${lateCount} late` : ""}${look.led ? `, leading ${look.led}` : ""}`}
                         onClick={() => props.onSelect(isSelected ? null : { memberId, bucketKey: bucket.key })}
                         className={`relative flex items-center justify-center rounded-md text-body-xs-semibold active:scale-95 ${
-                          away
-                            ? "border border-strong bg-layer-3 font-semibold text-primary"
-                            : look.fill
-                              ? ""
-                              : weekend
-                                ? "bg-layer-3"
-                                : "bg-layer-1"
+                          away ? "font-semibold" : look.fill ? "" : weekend ? "bg-layer-3" : "bg-layer-1"
                         } ${isSelected ? "ring-2 ring-accent-strong ring-offset-1" : isToday ? "ring-accent-primary ring-2" : ""}`}
-                        style={away ? undefined : { backgroundColor: look.fill, color: look.ink }}
+                        style={away ? awayStyle(away.kind, awayLook) : { backgroundColor: look.fill, color: look.ink }}
                       >
                         <span
                           className={`absolute top-0.5 left-1 leading-none ${look.fill ? "opacity-75" : isToday ? "text-accent-primary" : "text-placeholder"}`}
@@ -237,7 +243,11 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                         </span>
                         <span className="mt-1.5">
                           {away ? (
-                            "L"
+                            awayLook === "stripes" ? (
+                              ""
+                            ) : (
+                              AWAY_LETTERS[away.kind]
+                            )
                           ) : (
                             <>
                               {look.early ? "✓" : ""}
@@ -245,9 +255,21 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                             </>
                           )}
                         </span>
-                        {!away && off > 0 && (
-                          <span className="absolute bottom-0.5 left-1 leading-none" style={{ fontSize: 9 }}>
-                            {off}L
+                        {!away && (off.leave > 0 || off.holiday > 0) && (
+                          <span className="absolute bottom-0.5 left-0.5 flex gap-px leading-none">
+                            {(["leave", "holiday"] as const).map(
+                              (kind) =>
+                                off[kind] > 0 && (
+                                  <span
+                                    key={kind}
+                                    className="rounded-sm px-0.5 text-white"
+                                    style={{ fontSize: 9, backgroundColor: AWAY_COLORS[kind] }}
+                                  >
+                                    {off[kind]}
+                                    {AWAY_LETTERS[kind]}
+                                  </span>
+                                )
+                            )}
                           </span>
                         )}
                         {look.led > 0 && (

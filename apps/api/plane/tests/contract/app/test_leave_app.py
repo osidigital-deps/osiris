@@ -7,7 +7,7 @@
 import pytest
 from rest_framework.test import APIClient
 
-from plane.db.models import MemberLeave, User, WorkspaceMember
+from plane.db.models import Holiday, MemberLeave, User, WorkspaceMember
 
 
 def _user(workspace, name, role):
@@ -95,3 +95,47 @@ class TestLeave:
         assert overlap.status_code == 400
         after = session_client.post(_url(workspace), _body(dev, "2026-12-18", "2026-12-18"), format="json")
         assert after.status_code == 201
+
+
+def _holidays(workspace, pk=None):
+    return f"/api/workspaces/{workspace.slug}/holidays/" + (f"{pk}/" if pk else "")
+
+
+DIWALI = {"name": "Diwali", "start_date": "2026-11-09", "end_date": "2026-11-10"}
+
+
+@pytest.mark.contract
+class TestHoliday:
+    @pytest.mark.django_db
+    def test_admin_manages_holidays_and_members_only_read(self, session_client, workspace):
+        member = _client(_user(workspace, "dev", 15))
+
+        created = session_client.post(_holidays(workspace), DIWALI, format="json")
+        assert created.status_code == 201
+        pk = created.json()["id"]
+
+        assert member.get(_holidays(workspace)).json() == [{"id": pk, **DIWALI}]
+        assert member.post(_holidays(workspace), DIWALI, format="json").status_code == 403
+        assert member.patch(_holidays(workspace, pk), {"name": "x"}, format="json").status_code == 403
+        assert member.delete(_holidays(workspace, pk)).status_code == 403
+
+        renamed = session_client.patch(_holidays(workspace, pk), {"name": "Deepavali"}, format="json")
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Deepavali"
+        assert session_client.delete(_holidays(workspace, pk)).status_code == 204
+        assert member.get(_holidays(workspace)).json() == []
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        "change",
+        [{"name": "  "}, {"name": "x" * 101}, {"start_date": "2026-11-11"}, {"end_date": "soon"}],
+    )
+    def test_bad_holiday_is_refused(self, session_client, workspace, change):
+        response = session_client.post(_holidays(workspace), {**DIWALI, **change}, format="json")
+        assert response.status_code == 400
+        assert Holiday.objects.count() == 0
+
+    @pytest.mark.django_db
+    def test_holidays_cannot_overlap(self, session_client, workspace):
+        assert session_client.post(_holidays(workspace), DIWALI, format="json").status_code == 201
+        again = {"name": "Other", "start_date": "2026-11-10", "end_date": "2026-11-12"}
+        assert session_client.post(_holidays(workspace), again, format="json").status_code == 400

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { TLeave } from "./leave-utils";
-import { daysOff, leaveDates, leavesBetween, monthWeeks } from "./leave-utils";
+import { awayCounts, awayOn, holidayNames, leaveDates, leavesBetween, monthDays, runLength } from "./leave-utils";
 import { buildBuckets, computeLoad } from "./workload-utils";
 
 const leave = (id: string, member: string, start: string, end: string): TLeave => ({
@@ -24,15 +24,21 @@ describe("leaveDates", () => {
     expect([...dates.a]).toEqual(["2026-12-18", "2026-12-21"]);
   });
 
-  it("counts the days off inside a column", () => {
+  it("counts holidays and leave in a column, a holiday winning on the same day", () => {
     const [week] = buildBuckets("week", "2026-12-14", 1);
     const cell = computeLoad([], ["a"], [week], "2026-12-14").a.cells[week.key];
     const dates = leaveDates([
       leave("1", "a", "2026-12-16", "2026-12-17"),
       leave("2", "a", "2026-12-28", "2026-12-28"),
     ]);
-    expect(daysOff(cell, dates.a)).toBe(2);
-    expect(daysOff(cell, undefined)).toBe(0);
+    // Thu 17 to Sun 20: two working days of holiday, one of them also booked as leave
+    const holidays = holidayNames([{ id: "h", name: "Break", start_date: "2026-12-17", end_date: "2026-12-20" }]);
+    expect(Object.keys(holidays)).toEqual(["2026-12-17", "2026-12-18"]);
+    expect(awayCounts(cell, dates.a, holidays)).toEqual({ leave: 1, holiday: 2 });
+    expect(awayCounts(cell, undefined, {})).toEqual({ leave: 0, holiday: 0 });
+    expect(awayOn("2026-12-17", dates.a, holidays)).toEqual({ kind: "holiday", label: "Break" });
+    expect(awayOn("2026-12-16", dates.a, holidays)?.kind).toBe("leave");
+    expect(awayOn("2026-12-15", dates.a, holidays)).toBeNull();
   });
 });
 
@@ -43,12 +49,16 @@ describe("leavesBetween", () => {
   });
 });
 
-describe("monthWeeks", () => {
-  it("covers the month in whole Monday-to-Sunday weeks", () => {
-    const weeks = monthWeeks("2026-12-01");
-    expect(weeks).toHaveLength(5);
-    expect(weeks.every((week) => week.length === 7)).toBe(true);
-    expect(weeks[0][0]).toBe("2026-11-30");
-    expect(weeks[4][6]).toBe("2027-01-03");
+describe("runLength", () => {
+  it("is the run's length at its first column and 0 elsewhere", () => {
+    const keys = ["a", "a", null, "b", "a"];
+    expect(keys.map((_, index) => runLength(keys, index))).toEqual([2, 0, 0, 1, 1]);
+  });
+});
+
+describe("monthDays", () => {
+  it("lists every day of the month", () => {
+    expect(monthDays("2027-02-01")).toHaveLength(28);
+    expect(monthDays("2026-12-01").at(-1)).toBe("2026-12-31");
   });
 });

@@ -158,7 +158,7 @@ from .timesheet import (
     TimesheetWeekEndpoint,
 )
 from .workload import WorkloadEndpoint
-from .leave import LeaveDetailEndpoint, LeaveEndpoint
+from .leave import HolidayDetailEndpoint, HolidayEndpoint, LeaveDetailEndpoint, LeaveEndpoint
 from .utilisation import (
     UtilisationEndpoint,
     UtilisationEntryEndpoint,

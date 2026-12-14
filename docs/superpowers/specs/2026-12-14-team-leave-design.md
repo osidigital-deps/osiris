@@ -25,3 +25,12 @@ plans work onto an absent person.
 ## Not in this version
 
 Approvals, half days, public holidays, leave on timesheets.
+
+## Second round (approved 2026-12-14)
+
+- Holidays: one list for the whole team, a name with a first and last day, no overlaps. Admins add, edit and
+  delete; everyone sees them. A holiday wins over leave on the same day.
+- Look: three choices, switched on the page and remembered in the browser: coloured L and H (default), bars
+  with words, striped days. Leave is orange, holidays purple. Weeks and months show "2L" / "1H" chips.
+- The phone shows bars as coloured L and H.
+- Leave calendar becomes a person timeline: a row per person, a column per day of the month, holidays on top.

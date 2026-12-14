@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
-"""Team leave (fork feature): the days a person is away, shown on the Workload page. Full days only, no approval."""
+"""Team leave and holidays (fork feature): the days a person, or everyone, is away, shown on the Workload page.
+Full days only, no approval."""
 
 # Django imports
 from django.conf import settings
@@ -29,3 +30,20 @@ class MemberLeave(WorkspaceBaseModel):
 
     def __str__(self):
         return f"{self.member_id} {self.start_date} {self.end_date}"
+
+
+class Holiday(WorkspaceBaseModel):
+    """A day or run of days off for the whole team, both ends included."""
+
+    name = models.CharField(max_length=100)
+    start_date = models.DateField()
+    end_date = models.DateField()
+
+    class Meta:
+        verbose_name = "Holiday"
+        verbose_name_plural = "Holidays"
+        db_table = "workspace_holidays"
+        ordering = ("start_date",)
+
+    def __str__(self):
+        return f"{self.name} {self.start_date}"

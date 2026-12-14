@@ -102,4 +102,4 @@ from .sticky import Sticky
 
 from .description import Description, DescriptionVersion
 
-from .leave import MemberLeave
+from .leave import Holiday, MemberLeave

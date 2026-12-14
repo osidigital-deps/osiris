@@ -5,32 +5,51 @@
  */
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 // local
-import type { TLeave } from "./leave-utils";
-import { leaveRange, leavesBetween, monthWeeks } from "./leave-utils";
+import type { TAwayLook } from "./away-look";
+import { awayStyle } from "./away-look";
+import type { THoliday, TLeave } from "./leave-utils";
+import { leaveRange, monthDays, runLength } from "./leave-utils";
 import { addMonths, firstOfMonth, isWorkingDay } from "./workload-utils";
 
 type Props = {
-  /** leave of the people picked in the People filter */
-  leaves: TLeave[];
+  /** the people shown, in order */
+  people: string[];
   name: (id: string) => string;
-  canEdit: (leave: TLeave) => boolean;
-  onAdd: (date: string) => void;
+  leaves: TLeave[];
+  holidays: THoliday[];
+  look: TAwayLook;
+  isAdmin: boolean;
+  currentUserId?: string;
+  onAdd: (date: string, memberId: string) => void;
   onEdit: (leave: TLeave) => void;
+  onHoliday: (date: string, holiday?: THoliday) => void;
   today: string;
 };
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const letter = (date: string) =>
+  new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { weekday: "narrow", timeZone: "UTC" });
 
-/** One month, with the names of who is away on each working day. */
-export function LeaveCalendar({ leaves, name, canEdit, onAdd, onEdit, today }: Props) {
+/** One month as a timeline: a row per person, a column per day, days in a row joined into one bar. */
+export function LeaveCalendar(props: Props) {
+  const { people, name, leaves, holidays, look, isAdmin, currentUserId, today } = props;
   const [month, setMonth] = useState(() => firstOfMonth(today));
+  const days = monthDays(month);
   const title = new Date(`${month}T00:00:00Z`).toLocaleDateString(undefined, {
     month: "long",
     year: "numeric",
     timeZone: "UTC",
   });
+  const holidayOn = days.map((date) =>
+    isWorkingDay(date) ? holidays.find((row) => row.start_date <= date && row.end_date >= date) : undefined
+  );
+  const holidayKeys = holidayOn.map((holiday) => holiday?.id ?? null);
+  const shade = (date: string) => (isWorkingDay(date) ? "" : "bg-layer-3");
+  const barClass = "block h-6 w-full truncate rounded-sm px-1 text-left text-caption-xs-medium";
+  const emptyClass = "block h-6 w-full rounded-sm enabled:hover:bg-layer-2";
+  const nameClass =
+    "font-normal sticky left-0 z-10 max-w-40 truncate border-r border-b border-subtle bg-surface-1 px-2 text-left";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -63,62 +82,124 @@ export function LeaveCalendar({ leaves, name, canEdit, onAdd, onEdit, today }: P
         <h2 className="text-body-sm-medium">{title}</h2>
       </div>
       <div className="min-h-0 flex-1 overflow-auto rounded-md border border-subtle">
-        <div className="grid grid-cols-7">
-          {WEEKDAYS.map((day) => (
-            <div
-              key={day}
-              className="sticky top-0 border-b border-subtle bg-surface-1 px-1.5 py-1 text-caption-sm-medium text-tertiary"
-            >
-              {day}
-            </div>
-          ))}
-          {monthWeeks(month)
-            .flat()
-            .map((date) => {
-              const inMonth = date.slice(0, 7) === month.slice(0, 7);
-              const working = isWorkingDay(date);
-              const away = working ? leavesBetween(leaves, date, date) : [];
-              return (
-                <div
+        <table className="w-full table-fixed border-separate border-spacing-0 text-caption-sm-regular">
+          <colgroup>
+            <col style={{ width: 160 }} />
+            {days.map((date) => (
+              <col key={date} style={{ width: 30 }} />
+            ))}
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope="col" className={`${nameClass} top-0 z-30 py-1 text-tertiary`}>
+                Person
+              </th>
+              {days.map((date) => (
+                <th
                   key={date}
-                  className={`group flex min-h-20 min-w-0 flex-col gap-0.5 border-r border-b border-subtle p-1 ${
-                    working ? "" : "bg-layer-3"
-                  } ${inMonth ? "" : "opacity-50"}`}
+                  scope="col"
+                  className={`font-normal sticky top-0 z-20 border-b border-subtle py-1 text-center ${
+                    date === today ? "text-accent-primary" : "text-tertiary"
+                  } ${isWorkingDay(date) ? "bg-surface-1" : "bg-layer-3"}`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`text-caption-sm-medium ${date === today ? "rounded-sm bg-accent-primary/10 px-1 text-accent-primary" : "text-tertiary"}`}
-                    >
-                      {Number(date.slice(8))}
-                    </span>
-                    {working && (
+                  <div className="text-caption-xs-regular">{letter(date)}</div>
+                  <div className={date === today ? "font-semibold" : ""}>{Number(date.slice(8))}</div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row" className={`${nameClass} py-1 text-caption-sm-medium text-secondary`}>
+                Holidays
+              </th>
+              {days.map((date, index) => {
+                const holiday = holidayOn[index];
+                const length = runLength(holidayKeys, index);
+                if (holiday && !length) return null;
+                return (
+                  <td key={date} colSpan={length || 1} className={`border-b border-subtle p-px ${shade(date)}`}>
+                    {holiday ? (
                       <button
                         type="button"
-                        aria-label={`Add leave on ${date}`}
-                        onClick={() => onAdd(date)}
-                        className="rounded-sm p-0.5 text-tertiary hover:bg-layer-1 focus:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+                        title={`${holiday.name} · ${leaveRange(holiday)}`}
+                        disabled={!isAdmin}
+                        onClick={() => props.onHoliday(date, holiday)}
+                        className={barClass}
+                        style={awayStyle("holiday", look)}
                       >
-                        <Plus className="size-3" />
+                        {holiday.name}
                       </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Add a holiday on ${date}`}
+                        disabled={!isAdmin || !isWorkingDay(date)}
+                        onClick={() => props.onHoliday(date)}
+                        className={emptyClass}
+                      />
                     )}
-                  </div>
-                  {away.map((leave) => (
-                    <button
-                      key={leave.id}
-                      type="button"
-                      onClick={() => canEdit(leave) && onEdit(leave)}
-                      title={`${name(leave.member_id)} · ${leaveRange(leave)}${leave.note ? ` · ${leave.note}` : ""}`}
-                      className={`truncate rounded-sm bg-layer-2 px-1 text-left text-caption-xs-medium text-secondary ${
-                        canEdit(leave) ? "hover:underline" : "cursor-default"
-                      }`}
-                    >
-                      {name(leave.member_id)}
-                    </button>
-                  ))}
-                </div>
+                  </td>
+                );
+              })}
+            </tr>
+            {people.map((memberId) => {
+              const mine = leaves.filter((leave) => leave.member_id === memberId);
+              const canEdit = isAdmin || memberId === currentUserId;
+              const onDay = days.map((date, index) =>
+                isWorkingDay(date) && !holidayOn[index]
+                  ? mine.find((leave) => leave.start_date <= date && leave.end_date >= date)
+                  : undefined
+              );
+              const keys = onDay.map((leave) => leave?.id ?? null);
+              return (
+                <tr key={memberId}>
+                  <th scope="row" className={`${nameClass} text-body-xs-medium text-primary`}>
+                    {name(memberId)}
+                    {memberId === currentUserId ? " (you)" : ""}
+                  </th>
+                  {days.map((date, index) => {
+                    const leave = onDay[index];
+                    const length = runLength(keys, index);
+                    if (leave && !length) return null;
+                    const holiday = holidayOn[index];
+                    return (
+                      <td
+                        key={date}
+                        colSpan={length || 1}
+                        className={`border-b border-subtle p-px ${shade(date)}`}
+                        title={holiday ? holiday.name : undefined}
+                      >
+                        {leave ? (
+                          <button
+                            type="button"
+                            title={`${name(memberId)} · ${leaveRange(leave)}${leave.note ? ` · ${leave.note}` : ""}`}
+                            disabled={!canEdit}
+                            onClick={() => props.onEdit(leave)}
+                            className={barClass}
+                            style={awayStyle("leave", look)}
+                          >
+                            {look === "stripes" ? "" : length > 1 ? "Leave" : "L"}
+                          </button>
+                        ) : holiday ? (
+                          <span className="block h-6 w-full rounded-sm opacity-30" style={awayStyle("holiday", look)} />
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Add leave for ${name(memberId)} on ${date}`}
+                            disabled={!canEdit || !isWorkingDay(date)}
+                            onClick={() => props.onAdd(date, memberId)}
+                            className={emptyClass}
+                          />
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
               );
             })}
-        </div>
+          </tbody>
+        </table>
       </div>
     </div>
   );
