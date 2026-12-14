@@ -8,17 +8,25 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { useTheme } from "next-themes";
 import useSWR from "swr";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { EUserPermissions, EUserPermissionsLevel } from "@plane/constants";
+import { Button } from "@plane/propel/button";
 import { Avatar, CustomSearchSelect } from "@plane/ui";
 import { getFileURL } from "@plane/utils";
 // hooks
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useMember } from "@/hooks/store/use-member";
-import { useUser } from "@/hooks/store/user";
+import { useUser, useUserPermissions } from "@/hooks/store/user";
 import { useNarrowScreen } from "@/hooks/use-narrow-screen";
 // services
+import { leaveService } from "@/services/leave.service";
 import { workloadService } from "@/services/workload.service";
 // local
+import { LeaveCalendar } from "./leave-calendar";
+import type { TLeaveDraft } from "./leave-dialog";
+import { LeaveDialog } from "./leave-dialog";
+import type { TLeave } from "./leave-utils";
+import { daysOff, leaveDates, leaveRange, leavesBetween } from "./leave-utils";
 import type { TMobileUnit } from "./workload-mobile";
 import { MOBILE_COUNT, WorkloadMobile } from "./workload-mobile";
 import { WorkloadPanel } from "./workload-panel";
@@ -105,7 +113,7 @@ const savePeople = (workspaceSlug: string, ids: string[]) => {
 
 type TSelection = { memberId: string; bucketKey: string };
 
-/** "L2": work items a person leads but isn't doing, apart from the load. */
+/** "★2": work items a person leads but isn't doing, apart from the load. */
 function LeadBadge(props: { count: number; dark: boolean; className?: string }) {
   const colors = LEAD_COLORS[props.dark ? "dark" : "light"];
   return (
@@ -114,7 +122,7 @@ function LeadBadge(props: { count: number; dark: boolean; className?: string }) 
       className={`inline-flex items-center rounded-sm border px-0.5 text-caption-xs-medium leading-none ${props.className ?? ""}`}
       style={{ backgroundColor: colors.background, color: colors.color, borderColor: colors.border, fontSize: 10 }}
     >
-      L{props.count}
+      ★{props.count}
     </span>
   );
 }
@@ -133,6 +141,11 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
   // a phone gets its own layout over the same data; the desktop grid is unchanged
   const narrow = useNarrowScreen();
   const { peekIssue } = useIssueDetail();
+  const { allowPermissions } = useUserPermissions();
+  const isAdmin = allowPermissions([EUserPermissions.ADMIN], EUserPermissionsLevel.WORKSPACE);
+
+  const [view, setView] = useState<"load" | "calendar">("load");
+  const [draft, setDraft] = useState<TLeaveDraft | null>(null);
 
   const [unit, setUnit] = useState<TWorkloadUnit>(readUnit);
   const [start, setStart] = useState(() => viewStart(readUnit(), today));
@@ -154,8 +167,8 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     const resize = new ResizeObserver(([entry]) => setGridWidth(entry.contentRect.width));
     resize.observe(grid);
     return () => resize.disconnect();
-    // the grid mounts again when a phone turns into a wide screen
-  }, [narrow]);
+    // the grid mounts again when a phone turns into a wide screen, or on coming back from the calendar
+  }, [narrow, view]);
 
   const { data, isLoading, mutate } = useSWR(`WORKLOAD_${workspaceSlug}_${projectIds.join(",")}`, () =>
     workloadService.getWorkload(workspaceSlug, projectIds)
@@ -164,6 +177,11 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
   const { data: everything, mutate: mutateEverything } = useSWR(`WORKLOAD_${workspaceSlug}_`, () =>
     workloadService.getWorkload(workspaceSlug)
   );
+
+  const { data: leaves, mutate: mutateLeaves } = useSWR(`LEAVES_${workspaceSlug}`, () =>
+    leaveService.list(workspaceSlug)
+  );
+  const offDates = useMemo(() => leaveDates(leaves ?? []), [leaves]);
 
   const buckets = useMemo(
     () => (narrow ? buildBuckets(mobileUnit, mobileStart, MOBILE_COUNT[mobileUnit]) : buildBuckets(unit, start)),
@@ -275,53 +293,98 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     ),
   }));
 
+  const canEdit = (leave: TLeave) => isAdmin || leave.member_id === currentUser?.id;
+  // admins add leave for anyone; everyone else only for themselves
+  const openLeave = (date: string, memberId?: string, leave?: TLeave) => {
+    const me = currentUser?.id ?? "";
+    if (narrow) setSelected(null);
+    setDraft({ leave, date, memberId: isAdmin ? (memberId ?? me) : me });
+  };
+
+  const hoverOff = hover ? daysOff(load[hover.memberId]?.cells[hover.bucketKey], offDates[hover.memberId]) : 0;
   const hoverCell = hover ? load[hover.memberId]?.cells[hover.bucketKey] : undefined;
   const hoverIds = hoverCell ? [...new Set([...hoverCell.lateIds, ...hoverCell.onTimeIds, ...hoverCell.itemIds])] : [];
   const hoverBucket = hover ? buckets.find((bucket) => bucket.key === hover.bucketKey) : undefined;
 
+  const viewTabs = (
+    <div className="flex overflow-hidden rounded-md border border-subtle" role="group" aria-label="View">
+      {(["load", "calendar"] as const).map((option) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={view === option}
+          onClick={() => {
+            setView(option);
+            setSelected(null);
+            setHover(null);
+          }}
+          className={`px-2.5 py-1 text-caption-md-medium ${
+            view === option ? "bg-layer-1 text-primary" : "text-secondary hover:bg-layer-1"
+          }`}
+        >
+          {option === "load" ? "Workload" : "Leave calendar"}
+        </button>
+      ))}
+    </div>
+  );
+
+  const addLeaveButton = (
+    <Button variant="secondary" size="sm" onClick={() => openLeave(today)}>
+      <Plus className="size-3.5" /> Add leave
+    </Button>
+  );
+
+  const projectFilter = (
+    <CustomSearchSelect
+      value={projectIds}
+      onChange={(value: string[]) => {
+        setProjectIds(value);
+        setSelected(null);
+      }}
+      options={projectOptions}
+      multiple
+      label={
+        <span className="text-caption-md-medium text-secondary">
+          {projectIds.length === 0
+            ? "All projects"
+            : projectIds.length === 1
+              ? (projectsById.get(projectIds[0])?.name ?? "1 project")
+              : `${projectIds.length} projects`}
+        </span>
+      }
+      buttonClassName="rounded-md border border-subtle px-2 py-1"
+      maxHeight="md"
+    />
+  );
+
+  const peopleFilter = (
+    <CustomSearchSelect
+      value={pickedPeople}
+      onChange={(value: string[]) => {
+        setPeopleIds(value);
+        savePeople(workspaceSlug, value);
+        setSelected(null);
+      }}
+      options={peopleOptions}
+      multiple
+      label={
+        <span className="text-caption-md-medium text-secondary">
+          {pickedPeople.length === 0
+            ? "Everyone"
+            : pickedPeople.length === 1
+              ? name(pickedPeople[0])
+              : `${pickedPeople.length} people`}
+        </span>
+      }
+      buttonClassName="rounded-md border border-subtle px-2 py-1"
+      maxHeight="md"
+    />
+  );
+
   const filters = (
     <>
-      <CustomSearchSelect
-        value={projectIds}
-        onChange={(value: string[]) => {
-          setProjectIds(value);
-          setSelected(null);
-        }}
-        options={projectOptions}
-        multiple
-        label={
-          <span className="text-caption-md-medium text-secondary">
-            {projectIds.length === 0
-              ? "All projects"
-              : projectIds.length === 1
-                ? (projectsById.get(projectIds[0])?.name ?? "1 project")
-                : `${projectIds.length} projects`}
-          </span>
-        }
-        buttonClassName="rounded-md border border-subtle px-2 py-1"
-        maxHeight="md"
-      />
-      <CustomSearchSelect
-        value={pickedPeople}
-        onChange={(value: string[]) => {
-          setPeopleIds(value);
-          savePeople(workspaceSlug, value);
-          setSelected(null);
-        }}
-        options={peopleOptions}
-        multiple
-        label={
-          <span className="text-caption-md-medium text-secondary">
-            {pickedPeople.length === 0
-              ? "Everyone"
-              : pickedPeople.length === 1
-                ? name(pickedPeople[0])
-                : `${pickedPeople.length} people`}
-          </span>
-        }
-        buttonClassName="rounded-md border border-subtle px-2 py-1"
-        maxHeight="md"
-      />
+      {projectFilter}
+      {peopleFilter}
       <select
         value={sort}
         onChange={(event) => setSort(event.target.value as "busiest" | "name")}
@@ -334,10 +397,63 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     </>
   );
 
+  const dialog = draft && (
+    <LeaveDialog
+      key={draft.leave?.id ?? `${draft.memberId}_${draft.date}`}
+      workspaceSlug={workspaceSlug}
+      draft={draft}
+      people={(isAdmin ? allPeople : allPeople.filter((id) => id === currentUser?.id)).map((id) => ({
+        id,
+        name: name(id),
+      }))}
+      onClose={() => setDraft(null)}
+      onSaved={() => mutateLeaves()}
+    />
+  );
+
+  // the leave behind the selected cell, with a way to change it
+  const selectedLeave =
+    selected && selectedBucket
+      ? leavesBetween(leaves ?? [], selectedBucket.start, selectedBucket.end).filter(
+          (leave) => leave.member_id === selected.memberId
+        )
+      : [];
+  const leaveStrip = selected &&
+    selectedBucket &&
+    (selectedLeave.length > 0 || isAdmin || selected.memberId === currentUser?.id) && (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-subtle px-3 py-1.5 text-caption-sm-regular">
+        {selectedLeave.map((leave) => (
+          <span key={leave.id} className="text-secondary">
+            On leave {leaveRange(leave)}
+            {leave.note ? ` · ${leave.note}` : ""}
+            {canEdit(leave) && (
+              <button
+                type="button"
+                onClick={() => openLeave(leave.start_date, leave.member_id, leave)}
+                className="ml-1 text-accent-primary hover:underline"
+              >
+                Edit
+              </button>
+            )}
+          </span>
+        ))}
+        {(isAdmin || selected.memberId === currentUser?.id) && (
+          <button
+            type="button"
+            onClick={() => openLeave(defaultStartFor(selectedBucket, today), selected.memberId)}
+            className="text-accent-primary hover:underline"
+          >
+            Add leave
+          </button>
+        )}
+      </div>
+    );
+
   // what is behind the selected cell: a checklist to tick off and add to
   const panel = selected && (
     <WorkloadPanel
       sheet={narrow}
+      leave={leaveStrip}
       key={`${selected.memberId}_${selected.bucketKey}`}
       workspaceSlug={workspaceSlug}
       memberId={selected.memberId}
@@ -359,6 +475,32 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     />
   );
 
+  if (view === "calendar")
+    return (
+      <div className="flex h-full flex-col gap-3 overflow-hidden px-3 py-3 md:px-page-x md:py-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {viewTabs}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {peopleFilter}
+            {addLeaveButton}
+          </div>
+        </div>
+        <LeaveCalendar
+          leaves={(leaves ?? []).filter(
+            (leave) =>
+              allPeople.includes(leave.member_id) &&
+              (pickedPeople.length === 0 || pickedPeople.includes(leave.member_id))
+          )}
+          name={name}
+          canEdit={canEdit}
+          onAdd={(date) => openLeave(date)}
+          onEdit={(leave) => openLeave(leave.start_date, leave.member_id, leave)}
+          today={today}
+        />
+        {dialog}
+      </div>
+    );
+
   if (narrow)
     return (
       <>
@@ -373,7 +515,14 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           onEarlier={() => setMobileStart(addDays(mobileStart, -7 * (mobileUnit === "day" ? 2 : 8)))}
           onToday={() => setMobileStart(mondayOf(today))}
           onLater={() => setMobileStart(addDays(mobileStart, 7 * (mobileUnit === "day" ? 2 : 8)))}
-          filters={filters}
+          filters={
+            <>
+              {viewTabs}
+              {addLeaveButton}
+              {filters}
+            </>
+          }
+          offDates={offDates}
           people={people}
           load={load}
           name={name}
@@ -405,6 +554,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
             </div>
           </div>
         )}
+        {dialog}
       </>
     );
 
@@ -412,6 +562,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
     <div className="flex h-full flex-col gap-3 overflow-hidden px-page-x py-4">
       {/* filters, one row */}
       <div className="flex flex-wrap items-center gap-2">
+        {viewTabs}
         <div className="flex overflow-hidden rounded-md border border-subtle" role="group" aria-label="Show by">
           {UNITS.map((option) => (
             <button
@@ -455,7 +606,10 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
         <span className="text-body-sm-medium">
           {bucketTitle(unit, buckets[0])} – {bucketTitle(unit, buckets[buckets.length - 1])}
         </span>
-        <div className="ml-auto flex flex-wrap items-center gap-2">{filters}</div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {filters}
+          {addLeaveButton}
+        </div>
       </div>
 
       {/* scale legend */}
@@ -507,6 +661,12 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           <LeadBadge count={1} dark={dark} />
           leading 1, not doing it
         </span>
+        <span className="flex items-center gap-1">
+          <span className="inline-flex h-3 w-4 items-center justify-center rounded-sm bg-layer-3 text-caption-xs-medium">
+            L
+          </span>
+          on leave
+        </span>
         <span>
           {unit === "day"
             ? "Per day."
@@ -546,7 +706,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                   rowSpan={2}
                   className="sticky top-0 z-10 border-b border-subtle bg-surface-1 px-1 py-1.5 text-center align-bottom text-caption-sm-medium text-tertiary"
                   style={{ minWidth: TODAY_WIDTH, width: TODAY_WIDTH }}
-                  title="Work items running today: doing, and leading (L)"
+                  title="Work items running today: doing, and leading (★); L: on leave"
                 >
                   Today
                 </th>
@@ -629,6 +789,11 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                       }, leading ${memberLoad?.today.leading ?? 0}`}
                     >
                       <span className="inline-flex items-center gap-1">
+                        {offDates[memberId]?.has(today) && (
+                          <span className="rounded-sm bg-layer-3 px-1" title="On leave today">
+                            L
+                          </span>
+                        )}
                         <span
                           className={
                             memberLoad?.today.late
@@ -638,7 +803,8 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                                 : ""
                           }
                         >
-                          {memberLoad?.today.doing || (memberLoad?.today.leading ? "" : "–")}
+                          {memberLoad?.today.doing ||
+                            (memberLoad?.today.leading || offDates[memberId]?.has(today) ? "" : "–")}
                         </span>
                         {!!memberLoad?.today.leading && <LeadBadge count={memberLoad.today.leading} dark={dark} />}
                       </span>
@@ -648,6 +814,9 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                       // red for overdue, else green for done on time, else blue for load
                       const { peak, led, early, fill, ink } = cellLook(cell, dark);
                       const level = loadLevel(peak);
+                      const off = daysOff(cell, offDates[memberId]);
+                      // a day away shows L in place of the work; longer columns keep the work and note the days off
+                      const away = unit === "day" && off > 0;
                       const lateCount = cell?.lateIds.length ?? 0;
                       const onTime = cell?.onTimeIds.length ?? 0;
                       const weekend = unit === "day" && !isWorkingDay(bucket.start);
@@ -665,7 +834,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                               peak ? `up to ${peak} work ${peak === 1 ? "item" : "items"} at once` : "free"
                             }${lateCount ? `, ${lateCount} late, up to ${cell?.lateBy} working days` : ""}${
                               onTime ? `, ${onTime} done on time` : ""
-                            }${led ? `, leading ${led}` : ""}`}
+                            }${off ? (away ? ", on leave" : `, ${off} working days on leave`) : ""}${led ? `, leading ${led}` : ""}`}
                             onClick={() => setSelected(isSelected ? null : { memberId, bucketKey: bucket.key })}
                             onMouseEnter={(event) => {
                               const box = event.currentTarget.getBoundingClientRect();
@@ -682,19 +851,31 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
                             onMouseLeave={() => setHover(null)}
                             className={`relative flex h-9 w-full items-center justify-center rounded-sm text-caption-xs-medium ${
                               isSelected ? "ring-2 ring-accent-strong ring-offset-1" : ""
-                            } ${containsToday(bucket) && level === 0 ? "bg-accent-primary/5" : ""}`}
-                            style={{
-                              backgroundColor: fill,
-                              color: ink,
-                            }}
+                            } ${away ? "border border-strong bg-layer-3 font-semibold text-primary" : containsToday(bucket) && level === 0 ? "bg-accent-primary/5" : ""}`}
+                            style={away ? undefined : { backgroundColor: fill, color: ink }}
                           >
                             {/* with a lead badge in the corner, the number moves left so the two don't touch */}
                             <span className={`${unit === "week" && peak ? "-mt-1" : ""} ${led && peak ? "pr-4" : ""}`}>
                               {/* a check on green, so on time and late differ without colour */}
-                              {early ? "✓" : ""}
-                              {peak || ""}
+                              {away ? (
+                                "L"
+                              ) : (
+                                <>
+                                  {early ? "✓" : ""}
+                                  {peak || ""}
+                                </>
+                              )}
                             </span>
                             {!!led && <LeadBadge count={led} dark={dark} className="absolute top-0.5 right-0.5" />}
+                            {!away && off > 0 && (
+                              <span
+                                aria-hidden
+                                className="absolute top-0.5 left-0.5 rounded-sm bg-layer-3 px-0.5 leading-none text-secondary"
+                                style={{ fontSize: 9 }}
+                              >
+                                {off}L
+                              </span>
+                            )}
                             {unit === "week" && cell && peak > 0 && (
                               <span aria-hidden className="absolute inset-x-1 bottom-1 flex h-[5px] items-end gap-px">
                                 {dayStrip(cell).map((day) => (
@@ -729,6 +910,11 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
           >
             <div className="text-caption-sm-medium text-primary">{name(hover.memberId)}</div>
             <div className="text-tertiary">{bucketTitle(unit, hoverBucket)}</div>
+            {hoverOff > 0 && (
+              <div className="mt-1 text-primary">
+                {unit === "day" ? "On leave" : `${hoverOff} working ${hoverOff === 1 ? "day" : "days"} on leave`}
+              </div>
+            )}
             <div className="mt-1 text-secondary">{explainCell(unit, hoverCell, hoverBucket)}</div>
             {hoverCell.closedUndatedIds.length > 0 && (
               <div className="text-tertiary">
@@ -772,6 +958,7 @@ export const WorkloadRoot = observer(function WorkloadRoot(props: Props) {
       </div>
 
       {selected && panel}
+      {dialog}
     </div>
   );
 });

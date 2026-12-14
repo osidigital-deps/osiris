@@ -9,6 +9,7 @@ import { observer } from "mobx-react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Avatar } from "@plane/ui";
 // local
+import { daysOff } from "./leave-utils";
 import type { TBucket, TMemberLoad } from "./workload-utils";
 import {
   EARLY_COLORS,
@@ -48,6 +49,8 @@ type Props = {
   /** the project and people pickers, shared with the desktop layout */
   filters: ReactNode;
   people: string[];
+  /** each person's working days of leave */
+  offDates: Record<string, Set<string>>;
   load: Record<string, TMemberLoad>;
   name: (id: string) => string;
   avatar: (id: string) => string;
@@ -133,6 +136,7 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
             <span className="flex items-center gap-1.5">
               <LeadMark count={1} dark={dark} /> leading 1, not doing it
             </span>
+            <span>L: on leave. 2L on a week: two working days off.</span>
             <span>
               {unit === "day" ? "Each square is a day." : "Each square is a week, showing its busiest day."} Tap one to
               tick work off or add a task.
@@ -162,7 +166,12 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                       {memberId === props.currentUserId ? " (you)" : ""}
                     </div>
                     <div className="text-caption-sm-regular text-tertiary">
-                      Today <span className={doing ? "text-primary" : ""}>{doing ? `doing ${doing}` : "free"}</span>
+                      Today{" "}
+                      {props.offDates[memberId]?.has(today) ? (
+                        <span className="text-primary">on leave{doing ? ` · ${doing} open` : ""}</span>
+                      ) : (
+                        <span className={doing ? "text-primary" : ""}>{doing ? `doing ${doing}` : "free"}</span>
+                      )}
                       {late > 0 && <span className="text-danger-primary"> · {late} overdue</span>}
                       {leading > 0 && <span> · leading {leading}</span>}
                     </div>
@@ -199,18 +208,26 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                     const weekend = unit === "day" && !isWorkingDay(bucket.start);
                     const isSelected = selected?.memberId === memberId && selected?.bucketKey === bucket.key;
                     const lateCount = cell?.lateIds.length ?? 0;
+                    const off = daysOff(cell, props.offDates[memberId]);
+                    const away = unit === "day" && off > 0;
                     return (
                       <button
                         key={bucket.key}
                         type="button"
                         aria-label={`${props.name(memberId)}, ${bucketTitle(unit, bucket)}: ${
                           look.peak ? `up to ${look.peak} at once` : "free"
-                        }${lateCount ? `, ${lateCount} late` : ""}${look.led ? `, leading ${look.led}` : ""}`}
+                        }${off ? (away ? ", on leave" : `, ${off} days on leave`) : ""}${lateCount ? `, ${lateCount} late` : ""}${look.led ? `, leading ${look.led}` : ""}`}
                         onClick={() => props.onSelect(isSelected ? null : { memberId, bucketKey: bucket.key })}
                         className={`relative flex items-center justify-center rounded-md text-body-xs-semibold active:scale-95 ${
-                          look.fill ? "" : weekend ? "bg-layer-3" : "bg-layer-1"
+                          away
+                            ? "border border-strong bg-layer-3 font-semibold text-primary"
+                            : look.fill
+                              ? ""
+                              : weekend
+                                ? "bg-layer-3"
+                                : "bg-layer-1"
                         } ${isSelected ? "ring-2 ring-accent-strong ring-offset-1" : isToday ? "ring-accent-primary ring-2" : ""}`}
-                        style={{ backgroundColor: look.fill, color: look.ink }}
+                        style={away ? undefined : { backgroundColor: look.fill, color: look.ink }}
                       >
                         <span
                           className={`absolute top-0.5 left-1 leading-none ${look.fill ? "opacity-75" : isToday ? "text-accent-primary" : "text-placeholder"}`}
@@ -219,9 +236,20 @@ export const WorkloadMobile = observer(function WorkloadMobile(props: Props) {
                           {unit === "day" ? Number(bucket.start.slice(8)) : shortDay(bucket.start)}
                         </span>
                         <span className="mt-1.5">
-                          {look.early ? "✓" : ""}
-                          {look.peak || ""}
+                          {away ? (
+                            "L"
+                          ) : (
+                            <>
+                              {look.early ? "✓" : ""}
+                              {look.peak || ""}
+                            </>
+                          )}
                         </span>
+                        {!away && off > 0 && (
+                          <span className="absolute bottom-0.5 left-1 leading-none" style={{ fontSize: 9 }}>
+                            {off}L
+                          </span>
+                        )}
                         {look.led > 0 && (
                           <LeadMark count={look.led} dark={dark} className="absolute right-0.5 bottom-0.5" />
                         )}
@@ -262,7 +290,7 @@ function LeadMark(props: { count: number; dark: boolean; className?: string }) {
       className={`inline-flex items-center rounded-sm border px-0.5 leading-none ${props.className ?? ""}`}
       style={{ backgroundColor: colors.background, color: colors.color, borderColor: colors.border, fontSize: 9 }}
     >
-      L{props.count}
+      ★{props.count}
     </span>
   );
 }

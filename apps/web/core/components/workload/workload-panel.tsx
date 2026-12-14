@@ -5,6 +5,7 @@
  */
 
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { observer } from "mobx-react";
 import { Eye, Plus, X } from "lucide-react";
 import { Button } from "@plane/propel/button";
@@ -33,6 +34,8 @@ type Props = {
   title: string;
   doing: TWorkloadItem[];
   leading: TWorkloadItem[];
+  /** the person's leave in this period, shown under the header */
+  leave?: ReactNode;
   projects: TWorkloadProject[];
   /** the start day for a task added here; null for the undated list (added without dates) */
   defaultStart: string | null;
@@ -217,6 +220,8 @@ export const WorkloadPanel = observer(function WorkloadPanel(props: Props) {
           <X className={sheet ? "size-5" : "size-4"} />
         </button>
       </div>
+
+      {props.leave}
 
       <div className="min-h-0 flex-1 overflow-auto">
         <h4 className="px-3 pt-2 pb-1 text-caption-sm-medium text-secondary">Doing</h4>
