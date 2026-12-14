@@ -44,7 +44,9 @@ export function LeaveCalendar(props: Props) {
   const holidayOn = days.map((date) =>
     isWorkingDay(date) ? holidays.find((row) => row.start_date <= date && row.end_date >= date) : undefined
   );
-  const holidayKeys = holidayOn.map((holiday) => holiday?.id ?? null);
+  // the Holidays row also shows the ones that fall on a weekend, so they can be seen and changed
+  const listed = days.map((date) => holidays.find((row) => row.start_date <= date && row.end_date >= date));
+  const holidayKeys = listed.map((holiday) => holiday?.id ?? null);
   const shade = (date: string) => (isWorkingDay(date) ? "" : "bg-layer-3");
   const barClass = "block h-6 w-full truncate rounded-sm px-1 text-left text-caption-xs-medium";
   const emptyClass = "block h-6 w-full rounded-sm enabled:hover:bg-layer-2";
@@ -114,7 +116,7 @@ export function LeaveCalendar(props: Props) {
                 Holidays
               </th>
               {days.map((date, index) => {
-                const holiday = holidayOn[index];
+                const holiday = listed[index];
                 const length = runLength(holidayKeys, index);
                 if (holiday && !length) return null;
                 return (
