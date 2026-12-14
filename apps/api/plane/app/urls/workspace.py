@@ -42,6 +42,8 @@ from plane.app.views import (
     WorkspaceStickyViewSet,
     WorkspaceUserPreferenceViewSet,
     WorkloadEndpoint,
+    LeaveDetailEndpoint,
+    LeaveEndpoint,
     TimesheetReportEndpoint,
     TimesheetSummaryEndpoint,
     TimesheetReviewEndpoint,
@@ -273,6 +275,9 @@ urlpatterns = [
         WorkloadEndpoint.as_view(),
         name="workspace-workload",
     ),
+    # fork: team leave
+    path("workspaces/<str:slug>/leaves/", LeaveEndpoint.as_view(), name="workspace-leaves"),
+    path("workspaces/<str:slug>/leaves/<uuid:pk>/", LeaveDetailEndpoint.as_view(), name="workspace-leave"),
     # timesheets (fork): one week per person per workspace
     path(
         "workspaces/<str:slug>/timesheets/week/",
