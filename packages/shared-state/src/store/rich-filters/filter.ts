@@ -429,6 +429,7 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
     }
     this.oqlDraft = this.oqlQuery;
     this.isOqlDraftValid = true;
+    this.oqlResetVersion += 1;
     if (shouldNotify) {
       this._notifyExpressionChange();
     }

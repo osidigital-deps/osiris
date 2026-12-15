@@ -213,48 +213,31 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
   const [assigneeMode, setAssigneeMode] = useState<TAssigneeMode>("add");
   const [pickedAssignees, setPickedAssignees] = useState<string[]>([]);
   const [isBulkSaving, setIsBulkSaving] = useState(false);
-  const [plannerOql, setPlannerOql] = useState<string>(() => {
-    if (typeof window === "undefined") return "";
-    const params = new URLSearchParams(window.location.search);
-    return params.get("oql") ?? "";
-  });
-  const [showOqlBar, setShowOqlBar] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    const params = new URLSearchParams(window.location.search);
-    return Boolean((params.get("oql") ?? "").trim());
-  });
+  const [plannerOql, setPlannerOql] = useState<string>("");
+  const [showOqlBar, setShowOqlBar] = useState<boolean>(false);
+  const [oqlSyncVersion, setOqlSyncVersion] = useState(0);
   const oqlContext = useOqlContext({ workspaceSlug, projectId });
   const scrollRef = useRef<HTMLDivElement>(null);
-  const prevProjectIdRef = useRef(projectId);
 
   useEffect(() => {
-    if (prevProjectIdRef.current === projectId) return;
-    prevProjectIdRef.current = projectId;
-    if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const nextOql = (params.get("oql") ?? "").trim();
     setPlannerOql(nextOql);
     setShowOqlBar(Boolean(nextOql));
+    setOqlSyncVersion((v) => v + 1);
   }, [projectId]);
 
-  useEffect(() => {
-    if (typeof window === "undefined" || prevProjectIdRef.current !== projectId) return;
+  const handleApplyPlannerOql = useCallback((next: string) => {
+    const trimmed = next.trim();
+    setPlannerOql(trimmed);
     const url = new URL(window.location.href);
-    const trimmed = plannerOql.trim();
-    let changed = false;
     if (trimmed) {
-      if ((url.searchParams.get("oql") ?? "") !== trimmed) {
-        url.searchParams.set("oql", trimmed);
-        changed = true;
-      }
-    } else if (url.searchParams.has("oql")) {
+      url.searchParams.set("oql", trimmed);
+    } else {
       url.searchParams.delete("oql");
-      changed = true;
     }
-    if (changed) {
-      window.history.replaceState(null, "", url.toString());
-    }
-  }, [plannerOql, projectId]);
+    window.history.replaceState(null, "", url.toString());
+  }, []);
 
   const {
     data: issues,
@@ -1025,9 +1008,10 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
       {showOqlBar && (
         <div className="border-b border-subtle bg-surface-1 px-page-x py-2">
           <OqlQueryBar
+            key={`${projectId}-${oqlSyncVersion}`}
             value={plannerOql}
-            onApply={(q) => setPlannerOql(q)}
-            onClear={() => setPlannerOql("")}
+            onApply={handleApplyPlannerOql}
+            onClear={() => handleApplyPlannerOql("")}
             context={oqlContext}
             compact
             focusOnMount={!plannerOql}

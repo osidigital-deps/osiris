@@ -27,6 +27,10 @@ type TUseOqlContextParams = {
   projectId?: string;
 };
 
+type TNamedEntity = { id?: string; name?: string } | null | undefined;
+type TStateLike = { id?: string; name?: string; group?: string } | null | undefined;
+type TProjectLike = { id?: string; name?: string; identifier?: string } | null | undefined;
+
 function dedupeEntityOptions(items: TOqlEntityOption[]): TOqlEntityOption[] {
   const seen = new Set<string>();
   const out: TOqlEntityOption[] = [];
@@ -35,6 +39,64 @@ function dedupeEntityOptions(items: TOqlEntityOption[]): TOqlEntityOption[] {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     out.push(item);
+  }
+  return out;
+}
+
+function resolveScopedMemberIds(
+  projectMemberIds: string[] | null,
+  workspaceMemberIds: string[] | null
+): string[] | null {
+  if (projectMemberIds && projectMemberIds.length > 0) return projectMemberIds;
+  if (workspaceMemberIds && workspaceMemberIds.length > 0) return workspaceMemberIds;
+  return null;
+}
+
+function buildOqlStateOptions(
+  rawStates: TStateLike[] | null | undefined,
+  isProjectScoped: boolean
+): TOqlEntityOption[] {
+  const mapped: TOqlEntityOption[] = [];
+  for (const state of rawStates ?? []) {
+    if (state?.id && state?.name) {
+      mapped.push({ id: state.id, label: state.name, subtitle: state.group });
+    }
+  }
+  return isProjectScoped ? mapped : dedupeEntityOptions(mapped);
+}
+
+function buildOqlNamedOptions(
+  rawItems: TNamedEntity[] | null | undefined,
+  isProjectScoped: boolean
+): TOqlEntityOption[] {
+  const mapped: TOqlEntityOption[] = [];
+  for (const item of rawItems ?? []) {
+    if (item?.id && item?.name) {
+      mapped.push({ id: item.id, label: item.name });
+    }
+  }
+  return isProjectScoped ? mapped : dedupeEntityOptions(mapped);
+}
+
+function buildOqlProjectOptions(projectMap: Record<string, TProjectLike> | undefined): TOqlEntityOption[] {
+  const out: TOqlEntityOption[] = [];
+  for (const proj of Object.values(projectMap ?? {})) {
+    if (proj?.id && proj?.name) {
+      out.push({ id: proj.id, label: proj.name, subtitle: proj.identifier });
+    }
+  }
+  return out;
+}
+
+function buildOqlCustomProperties(raw: TCustomProperty[] | undefined): TOqlCustomProperty[] {
+  const out: TOqlCustomProperty[] = [];
+  for (const prop of raw ?? []) {
+    if (!prop.is_active) continue;
+    out.push({
+      name: prop.name,
+      propertyType: prop.property_type,
+      options: prop.options?.filter((o) => o.is_active).map((o) => o.name),
+    });
   }
   return out;
 }
@@ -75,90 +137,31 @@ export function useOqlContext(params?: TUseOqlContextParams): TOqlContext {
     { revalidateOnFocus: false }
   );
 
-  const projectMemberIds = projectId ? getProjectMemberIds(projectId, false) : null;
-  const workspaceMemberIds = !projectId && workspaceSlug ? getWorkspaceMemberIds(workspaceSlug) : null;
-  const scopedMemberIds =
-    projectMemberIds && projectMemberIds.length > 0
-      ? projectMemberIds
-      : workspaceMemberIds && workspaceMemberIds.length > 0
-        ? workspaceMemberIds
-        : null;
-  const members: TOqlEntityOption[] = buildOqlMemberOptions(memberMap, scopedMemberIds);
+  const scopedMemberIds = resolveScopedMemberIds(
+    projectId ? getProjectMemberIds(projectId, false) : null,
+    !projectId && workspaceSlug ? getWorkspaceMemberIds(workspaceSlug) : null
+  );
 
+  const isProjectScoped = Boolean(projectId);
   const rawStates = projectId ? getProjectStates(projectId) : Object.values(stateMap ?? {});
-  const mappedStates: TOqlEntityOption[] = (rawStates ?? [])
-    .filter((s) => Boolean(s?.id && s?.name))
-    .map((s) => ({
-      id: s.id,
-      label: s.name,
-      subtitle: s.group,
-    }));
-  const states = projectId ? mappedStates : dedupeEntityOptions(mappedStates);
-
   const rawLabels = projectId
     ? (getProjectLabels(projectId) ?? Object.values(labelMap ?? {}))
     : (workspaceLabels ?? Object.values(labelMap ?? {}));
-  const mappedLabels: TOqlEntityOption[] = rawLabels
-    .filter((l) => Boolean(l?.id && l?.name))
-    .map((l) => ({
-      id: l.id,
-      label: l.name,
-    }));
-  const labels = projectId ? mappedLabels : dedupeEntityOptions(mappedLabels);
-
-  const cycleSource =
+  const rawCycles =
     projectId && typeof getProjectCycleIds === "function"
-      ? (getProjectCycleIds(projectId) ?? [])
-          .map((id) => getCycleById(id))
-          .filter((c): c is NonNullable<typeof c> => Boolean(c))
+      ? (getProjectCycleIds(projectId) ?? []).map((id) => getCycleById(id))
       : Object.values(cycleMap ?? {});
-  const mappedSprints: TOqlEntityOption[] = cycleSource
-    .filter((c) => Boolean(c?.id && c?.name))
-    .map((c) => ({
-      id: c.id,
-      label: c.name,
-    }));
-  const sprints = projectId ? mappedSprints : dedupeEntityOptions(mappedSprints);
-
   const rawModules = projectId ? getProjectModuleDetails(projectId) : Object.values(moduleMap ?? {});
-  const mappedEpics: TOqlEntityOption[] = (rawModules ?? [])
-    .filter((m) => Boolean(m?.id && m?.name))
-    .map((m) => ({
-      id: m.id,
-      label: m.name,
-    }));
-  const epics = projectId ? mappedEpics : dedupeEntityOptions(mappedEpics);
-
-  const projects: TOqlEntityOption[] = Object.values(projectMap ?? {})
-    .filter((p) => Boolean(p?.id && p?.name))
-    .map((p) => ({
-      id: p.id,
-      label: p.name,
-      subtitle: p.identifier,
-    }));
-
-  const mappedIssueTypes: TOqlEntityOption[] = issueTypes.map((t) => ({
-    id: t.id,
-    label: t.name,
-  }));
-
-  const customProperties: TOqlCustomProperty[] = (customPropsRaw ?? [])
-    .filter((p) => p.is_active)
-    .map((p) => ({
-      name: p.name,
-      propertyType: p.property_type,
-      options: p.options?.filter((o) => o.is_active).map((o) => o.name),
-    }));
 
   return {
     currentUserId: currentUser?.id,
-    members,
-    states,
-    labels,
-    sprints,
-    epics,
-    projects,
-    issueTypes: mappedIssueTypes,
-    customProperties,
+    members: buildOqlMemberOptions(memberMap, scopedMemberIds),
+    states: buildOqlStateOptions(rawStates, isProjectScoped),
+    labels: buildOqlNamedOptions(rawLabels, isProjectScoped),
+    sprints: buildOqlNamedOptions(rawCycles, isProjectScoped),
+    epics: buildOqlNamedOptions(rawModules, isProjectScoped),
+    projects: buildOqlProjectOptions(projectMap),
+    issueTypes: buildOqlNamedOptions(issueTypes, true),
+    customProperties: buildOqlCustomProperties(customPropsRaw),
   };
 }

@@ -46,45 +46,99 @@ export const FiltersRow = observer(function FiltersRow<K extends TFilterProperty
     variant = "header",
     trackerElements,
   } = props;
-  // states
-  const [isUpdating, setIsUpdating] = useState(false);
-  // derived values
+
   const disabledAllOperations =
     disabledAllOperationsProp || (!filter.isOqlMode && !filter.configManager.areConfigsReady);
   const hasAnyConditions = filter.allConditionsForDisplay.length > 0;
   const hasAvailableOperations =
     !disabledAllOperations && (filter.canClearFilters || filter.canSaveView || filter.canUpdateView);
 
-  const headerButtonConfig: Partial<TAddFilterButtonProps<K, E>["buttonConfig"]> = {
-    label: null,
-  };
+  if (!enableOql && !filter.isOqlMode && !filter.configManager.areConfigsReady && !hasAnyConditions) {
+    return (
+      <RowTransition show={filter.isVisible}>
+        <Loader>
+          <Loader.Item height="44px" width="100%" className={cn({ "rounded-none": variant === "header" })} />
+        </Loader>
+      </RowTransition>
+    );
+  }
 
-  const modalButtonConfig: Partial<TAddFilterButtonProps<K, E>["buttonConfig"]> = {
-    label: !hasAnyConditions ? "Filters" : null,
-  };
+  const mainContent = (
+    <div className="flex w-full items-start gap-2 rounded-lg bg-layer-1 px-4 py-2">
+      <div className="flex w-full flex-wrap items-center gap-2">
+        <FiltersRowLeftContent
+          buttonConfig={buttonConfig}
+          disabledAllOperations={disabledAllOperations}
+          disabledOqlInput={disabledAllOperationsProp}
+          enableOql={enableOql}
+          filter={filter}
+          hasAnyConditions={hasAnyConditions}
+          oqlContext={oqlContext}
+          variant={variant}
+        />
+      </div>
+      <div
+        className={cn("flex items-center gap-2 border-l border-subtle pl-4", {
+          "border-l-transparent pl-0": !hasAvailableOperations,
+        })}
+      >
+        {!disabledAllOperations && <FiltersRowActions filter={filter} trackerElements={trackerElements} />}
+      </div>
+    </div>
+  );
 
-  const handleUpdate = useCallback(async () => {
-    setIsUpdating(true);
-    try {
-      await filter.updateView();
-    } finally {
-      setTimeout(() => setIsUpdating(false), 240); // To avoid flickering
-    }
-  }, [filter]);
+  return (
+    <RowTransition show={filter.isVisible}>
+      {variant === "modal" ? (
+        <div className="flex min-h-11 w-full flex-wrap items-center gap-2 rounded-lg bg-layer-1 p-2">{mainContent}</div>
+      ) : (
+        <Header variant={EHeaderVariant.TERNARY} className="min-h-11 bg-surface-1 !px-3">
+          {mainContent}
+        </Header>
+      )}
+    </RowTransition>
+  );
+});
 
-  const leftContent =
-    enableOql && filter.isOqlMode ? (
+type TFiltersRowLeftContentProps<K extends TFilterProperty, E extends TExternalFilter> = {
+  buttonConfig?: TAddFilterButtonProps<K, E>["buttonConfig"];
+  disabledAllOperations: boolean;
+  disabledOqlInput: boolean;
+  enableOql: boolean;
+  filter: IFilterInstance<K, E>;
+  hasAnyConditions: boolean;
+  oqlContext?: TOqlContext;
+  variant: "modal" | "header";
+};
+
+const FiltersRowLeftContent = observer(function FiltersRowLeftContent<
+  K extends TFilterProperty,
+  E extends TExternalFilter,
+>(props: TFiltersRowLeftContentProps<K, E>) {
+  const {
+    buttonConfig,
+    disabledAllOperations,
+    disabledOqlInput,
+    enableOql,
+    filter,
+    hasAnyConditions,
+    oqlContext,
+    variant,
+  } = props;
+
+  if (enableOql && filter.isOqlMode) {
+    return (
       <div className="flex w-full items-start gap-2">
         <div className="min-w-0 flex-1">
           <OqlQueryBar
+            key={`${filter.id}-${filter.oqlResetVersion}`}
             value={filter.oqlQuery ?? ""}
             onApply={(q) => filter.applyOql(q)}
             onClear={() => filter.applyOql("")}
             onDraftChange={(draft, isValid) => filter.setOqlDraft(draft, isValid)}
             autoApplyValidChange={variant === "modal"}
-            resetSignal={filter.oqlResetVersion}
             context={oqlContext}
-            disabled={disabledAllOperationsProp}
+            disabled={disabledOqlInput}
             compact
           />
         </div>
@@ -99,39 +153,67 @@ export const FiltersRow = observer(function FiltersRow<K extends TFilterProperty
           </button>
         )}
       </div>
-    ) : (
-      <>
-        {filter.allConditionsForDisplay.map((condition) => (
-          <FilterItem key={condition.id} filter={filter} condition={condition} isDisabled={disabledAllOperations} />
-        ))}
-        <AddFilterButton
-          filter={filter}
-          buttonConfig={{
-            label: null,
-            ...(variant === "modal" ? modalButtonConfig : headerButtonConfig),
-            size: "lg",
-            iconConfig: {
-              shouldShowIcon: true,
-              iconComponent: ListFilterPlus,
-            },
-            ...buttonConfig,
-            isDisabled: disabledAllOperations,
-          }}
-        />
-        {enableOql && variant === "modal" && (
-          <button
-            type="button"
-            onClick={() => filter.switchToOql("", filter.hasActiveFilters)}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-subtle bg-layer-2 px-2.5 text-caption-sm-medium text-secondary hover:bg-layer-3 hover:text-primary"
-          >
-            <Code2 className="size-3.5" />
-            <span>OQL</span>
-          </button>
-        )}
-      </>
     );
+  }
 
-  const rightContent = !disabledAllOperations && (
+  const defaultButtonConfig: Partial<TAddFilterButtonProps<K, E>["buttonConfig"]> = {
+    label: variant === "modal" && !hasAnyConditions ? "Filters" : null,
+  };
+
+  return (
+    <>
+      {filter.allConditionsForDisplay.map((condition) => (
+        <FilterItem key={condition.id} filter={filter} condition={condition} isDisabled={disabledAllOperations} />
+      ))}
+      <AddFilterButton
+        filter={filter}
+        buttonConfig={{
+          label: null,
+          ...defaultButtonConfig,
+          size: "lg",
+          iconConfig: {
+            shouldShowIcon: true,
+            iconComponent: ListFilterPlus,
+          },
+          ...buttonConfig,
+          isDisabled: disabledAllOperations,
+        }}
+      />
+      {enableOql && variant === "modal" && (
+        <button
+          type="button"
+          onClick={() => filter.switchToOql("", filter.hasActiveFilters)}
+          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-subtle bg-layer-2 px-2.5 text-caption-sm-medium text-secondary hover:bg-layer-3 hover:text-primary"
+        >
+          <Code2 className="size-3.5" />
+          <span>OQL</span>
+        </button>
+      )}
+    </>
+  );
+});
+
+type TFiltersRowActionsProps<K extends TFilterProperty, E extends TExternalFilter> = {
+  filter: IFilterInstance<K, E>;
+  trackerElements?: TFiltersRowProps<K, E>["trackerElements"];
+};
+
+const FiltersRowActions = observer(function FiltersRowActions<K extends TFilterProperty, E extends TExternalFilter>(
+  props: TFiltersRowActionsProps<K, E>
+) {
+  const { filter, trackerElements } = props;
+  const [isUpdating, setIsUpdating] = useState(false);
+
+  const handleUpdate = useCallback(async () => {
+    setIsUpdating(true);
+    try {
+      await filter.updateView();
+    } finally {
+      setTimeout(() => setIsUpdating(false), 240); // To avoid flickering
+    }
+  }, [filter]);
+
+  return (
     <>
       <ElementTransition show={filter.canClearFilters}>
         <Button
@@ -167,41 +249,6 @@ export const FiltersRow = observer(function FiltersRow<K extends TFilterProperty
       </ElementTransition>
     </>
   );
-
-  const mainContent = (
-    <div className="flex w-full items-start gap-2 rounded-lg bg-layer-1 px-4 py-2">
-      <div className="flex w-full flex-wrap items-center gap-2">{leftContent}</div>
-      <div
-        className={cn("flex items-center gap-2 border-l border-subtle pl-4", {
-          "border-l-transparent pl-0": !hasAvailableOperations,
-        })}
-      >
-        {rightContent}
-      </div>
-    </div>
-  );
-
-  const ModalVariant = (
-    <div className="flex min-h-11 w-full flex-wrap items-center gap-2 rounded-lg bg-layer-1 p-2">{mainContent}</div>
-  );
-
-  const HeaderVariant = (
-    <Header variant={EHeaderVariant.TERNARY} className="min-h-11 bg-surface-1 !px-3">
-      {mainContent}
-    </Header>
-  );
-
-  if (!enableOql && !filter.isOqlMode && !filter.configManager.areConfigsReady && !hasAnyConditions) {
-    return (
-      <RowTransition show={filter.isVisible}>
-        <Loader>
-          <Loader.Item height="44px" width="100%" className={cn({ "rounded-none": variant === "header" })} />
-        </Loader>
-      </RowTransition>
-    );
-  }
-
-  return <RowTransition show={filter.isVisible}>{variant === "modal" ? ModalVariant : HeaderVariant}</RowTransition>;
 });
 
 const COMMON_OPERATION_BUTTON_CLASSNAME = "py-1";

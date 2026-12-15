@@ -109,28 +109,23 @@ const WorkItemFilterRoot = observer(function WorkItemFilterRoot(props: TWorkItem
     if (isTemporary || !initialUrlOql || syncedUrlOqlKeyRef.current === syncKey) return;
     syncedUrlOqlKeyRef.current = syncKey;
 
-    if (!workItemLayoutFilter.isOqlMode || (workItemLayoutFilter.oqlQuery?.trim() ?? "") !== initialUrlOql) {
-      workItemLayoutFilter.switchToOql(initialUrlOql, false);
-      workItemLayoutFilter.toggleVisibility(true);
-    }
-
     const richFilters = initialWorkItemFilters.richFilters;
     const existingOql =
       richFilters && typeof richFilters === "object" && "oql" in richFilters && typeof richFilters.oql === "string"
         ? richFilters.oql.trim()
         : null;
+
     if (existingOql !== initialUrlOql) {
-      updateFilters({ oql: initialUrlOql } as TWorkItemFilterExpression);
+      workItemLayoutFilter.applyOql(initialUrlOql);
+      workItemLayoutFilter.toggleVisibility(true);
+      return;
     }
-  }, [
-    isTemporary,
-    entityType,
-    workItemEntityID,
-    initialUrlOql,
-    initialWorkItemFilters,
-    workItemLayoutFilter,
-    updateFilters,
-  ]);
+
+    if (!workItemLayoutFilter.isOqlMode || (workItemLayoutFilter.oqlQuery?.trim() ?? "") !== initialUrlOql) {
+      workItemLayoutFilter.switchToOql(initialUrlOql, false);
+      workItemLayoutFilter.toggleVisibility(true);
+    }
+  }, [isTemporary, entityType, workItemEntityID, initialUrlOql, initialWorkItemFilters, workItemLayoutFilter]);
 
   useEffect(() => {
     workItemLayoutFilter.onExpressionChange = updateFilters;
