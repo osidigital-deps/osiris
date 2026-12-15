@@ -6,22 +6,26 @@
 
 import React, { useCallback, useState } from "react";
 import { observer } from "mobx-react";
-import { ListFilterPlus } from "lucide-react";
+import { Code2, ListFilterPlus } from "lucide-react";
 import { Transition } from "@headlessui/react";
 // plane imports
 import { Button } from "@plane/propel/button";
 import type { IFilterInstance } from "@plane/shared-state";
 import type { TExternalFilter, TFilterProperty } from "@plane/types";
 import { cn, EHeaderVariant, Header, Loader } from "@plane/ui";
+import type { TOqlContext } from "@/lib/oql/oql";
 // local imports
 import type { TAddFilterButtonProps } from "./add-filters/button";
 import { AddFilterButton } from "./add-filters/button";
 import { FilterItem } from "./filter-item/root";
+import { OqlQueryBar } from "./oql-query-bar";
 
 export type TFiltersRowProps<K extends TFilterProperty, E extends TExternalFilter> = {
   buttonConfig?: TAddFilterButtonProps<K, E>["buttonConfig"];
   disabledAllOperations?: boolean;
+  enableOql?: boolean;
   filter: IFilterInstance<K, E>;
+  oqlContext?: TOqlContext;
   variant?: "modal" | "header";
   trackerElements?: {
     clearFilter?: string;
@@ -36,14 +40,17 @@ export const FiltersRow = observer(function FiltersRow<K extends TFilterProperty
   const {
     buttonConfig,
     disabledAllOperations: disabledAllOperationsProp = false,
+    enableOql = false,
     filter,
+    oqlContext,
     variant = "header",
     trackerElements,
   } = props;
   // states
   const [isUpdating, setIsUpdating] = useState(false);
   // derived values
-  const disabledAllOperations = disabledAllOperationsProp || !filter.configManager.areConfigsReady;
+  const disabledAllOperations =
+    disabledAllOperationsProp || (!filter.isOqlMode && !filter.configManager.areConfigsReady);
   const hasAnyConditions = filter.allConditionsForDisplay.length > 0;
   const hasAvailableOperations =
     !disabledAllOperations && (filter.canClearFilters || filter.canSaveView || filter.canUpdateView);
@@ -65,27 +72,64 @@ export const FiltersRow = observer(function FiltersRow<K extends TFilterProperty
     }
   }, [filter]);
 
-  const leftContent = (
-    <>
-      {filter.allConditionsForDisplay.map((condition) => (
-        <FilterItem key={condition.id} filter={filter} condition={condition} isDisabled={disabledAllOperations} />
-      ))}
-      <AddFilterButton
-        filter={filter}
-        buttonConfig={{
-          label: null,
-          ...(variant === "modal" ? modalButtonConfig : headerButtonConfig),
-          size: "lg",
-          iconConfig: {
-            shouldShowIcon: true,
-            iconComponent: ListFilterPlus,
-          },
-          ...buttonConfig,
-          isDisabled: disabledAllOperations,
-        }}
-      />
-    </>
-  );
+  const leftContent =
+    enableOql && filter.isOqlMode ? (
+      <div className="flex w-full items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <OqlQueryBar
+            value={filter.oqlQuery ?? ""}
+            onApply={(q) => filter.applyOql(q)}
+            onClear={() => filter.applyOql("")}
+            onDraftChange={(draft, isValid) => filter.setOqlDraft(draft, isValid)}
+            autoApplyValidChange={variant === "modal"}
+            resetSignal={filter.oqlResetVersion}
+            context={oqlContext}
+            disabled={disabledAllOperationsProp}
+            compact
+          />
+        </div>
+        {variant === "modal" && (
+          <button
+            type="button"
+            onClick={() => filter.switchToBasic(undefined, Boolean(filter.oqlQuery?.trim()))}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-subtle bg-layer-2 px-2.5 text-caption-sm-medium text-secondary hover:bg-layer-3 hover:text-primary"
+          >
+            <ListFilterPlus className="size-3.5" />
+            <span>Filters</span>
+          </button>
+        )}
+      </div>
+    ) : (
+      <>
+        {filter.allConditionsForDisplay.map((condition) => (
+          <FilterItem key={condition.id} filter={filter} condition={condition} isDisabled={disabledAllOperations} />
+        ))}
+        <AddFilterButton
+          filter={filter}
+          buttonConfig={{
+            label: null,
+            ...(variant === "modal" ? modalButtonConfig : headerButtonConfig),
+            size: "lg",
+            iconConfig: {
+              shouldShowIcon: true,
+              iconComponent: ListFilterPlus,
+            },
+            ...buttonConfig,
+            isDisabled: disabledAllOperations,
+          }}
+        />
+        {enableOql && variant === "modal" && (
+          <button
+            type="button"
+            onClick={() => filter.switchToOql("", filter.hasActiveFilters)}
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-subtle bg-layer-2 px-2.5 text-caption-sm-medium text-secondary hover:bg-layer-3 hover:text-primary"
+          >
+            <Code2 className="size-3.5" />
+            <span>OQL</span>
+          </button>
+        )}
+      </>
+    );
 
   const rightContent = !disabledAllOperations && (
     <>
@@ -147,7 +191,7 @@ export const FiltersRow = observer(function FiltersRow<K extends TFilterProperty
     </Header>
   );
 
-  if (!filter.configManager.areConfigsReady && !hasAnyConditions) {
+  if (!enableOql && !filter.isOqlMode && !filter.configManager.areConfigsReady && !hasAnyConditions) {
     return (
       <RowTransition show={filter.isVisible}>
         <Loader>

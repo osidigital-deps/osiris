@@ -26,6 +26,7 @@ import { CustomMenu } from "@plane/ui";
 // components
 import { DisplayFiltersSelection, FiltersDropdown } from "@/components/issues/issue-layouts/filters";
 import { IssueLayoutIcon } from "@/components/issues/issue-layouts/layout-icon";
+import { WorkItemFiltersToggle } from "@/components/work-item-filters/filters-toggle";
 // hooks
 import { useIssues } from "@/hooks/store/use-issues";
 
@@ -102,7 +103,7 @@ export const ProfileIssuesMobileHeader = observer(function ProfileIssuesMobileHe
           if (layout.key === "spreadsheet" || layout.key === "gantt_chart" || layout.key === "calendar") return;
           return (
             <CustomMenu.MenuItem
-              key={index}
+              key={layout.key}
               onClick={() => {
                 handleLayoutChange(ISSUE_LAYOUTS[index].key);
               }}
@@ -135,6 +136,9 @@ export const ProfileIssuesMobileHeader = observer(function ProfileIssuesMobileHe
             handleDisplayPropertiesUpdate={handleDisplayProperties}
           />
         </FiltersDropdown>
+      </div>
+      <div className="flex flex-grow items-center justify-center border-l border-subtle px-2">
+        {userId && <WorkItemFiltersToggle entityType={EIssuesStoreType.PROFILE} entityId={userId.toString()} />}
       </div>
     </div>
   );

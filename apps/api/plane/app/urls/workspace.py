@@ -51,6 +51,7 @@ from plane.app.views import (
     TimesheetReviewEndpoint,
     TimesheetSubmitEndpoint,
     TimesheetWeekEndpoint,
+    OqlValidateEndpoint,
 )
 
 
@@ -339,5 +340,10 @@ urlpatterns = [
         "workspaces/<str:slug>/utilisation/entries/",
         UtilisationEntryEndpoint.as_view(),
         name="workspace-utilisation-entries",
+    ),
+    path(
+        "workspaces/<str:slug>/oql/validate/",
+        OqlValidateEndpoint.as_view(),
+        name="workspace-oql-validate",
     ),
 ]

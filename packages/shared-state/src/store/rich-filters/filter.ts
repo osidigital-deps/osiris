@@ -74,6 +74,13 @@ export interface IFilterInstance<P extends TFilterProperty, E extends TExternalF
   id: string;
   initialFilterExpression: TFilterExpression<P> | null;
   expression: TFilterExpression<P> | null;
+  isOqlMode: boolean;
+  oqlQuery: string | null;
+  oqlDraft: string | null;
+  isOqlDraftValid: boolean;
+  oqlResetVersion: number;
+  initialIsOqlMode: boolean;
+  initialOqlQuery: string | null;
   adapter: IFilterAdapter<P, E>;
   configManager: IFilterConfigManager<P>;
   onExpressionChange?: (expression: E) => void;
@@ -93,6 +100,11 @@ export interface IFilterInstance<P extends TFilterProperty, E extends TExternalF
   canUpdateView: boolean;
   // visibility
   toggleVisibility: (isVisible?: boolean) => void;
+  // OQL actions
+  applyOql: (oql: string) => void;
+  setOqlDraft: (draft: string, isValid: boolean) => void;
+  switchToOql: (draftOql?: string | null, shouldNotify?: boolean) => void;
+  switchToBasic: (basicExpression?: E, shouldNotify?: boolean) => void;
   // filter expression actions
   resetExpression: (externalExpression: E, shouldResetInitialExpression?: boolean) => void;
   // filter condition
@@ -134,14 +146,30 @@ type TFilterParams<P extends TFilterProperty, E extends TExternalFilter> = {
   adapter: IFilterAdapter<P, E>;
   options?: Partial<TFilterOptions<E>>;
   initialExpression?: E;
+  initialOqlQuery?: string | null;
   onExpressionChange?: (expression: E) => void;
 };
+
+function extractOqlFromExternal(externalExpression: unknown): string | null {
+  if (externalExpression && typeof externalExpression === "object" && "oql" in externalExpression) {
+    const rawOql = (externalExpression as { oql?: unknown }).oql;
+    if (typeof rawOql === "string") return rawOql;
+  }
+  return null;
+}
 
 export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter> implements IFilterInstance<P, E> {
   // observables
   id: string;
   initialFilterExpression: TFilterExpression<P> | null;
   expression: TFilterExpression<P> | null;
+  isOqlMode: boolean;
+  oqlQuery: string | null;
+  oqlDraft: string | null;
+  isOqlDraftValid: boolean;
+  oqlResetVersion: number;
+  initialIsOqlMode: boolean;
+  initialOqlQuery: string | null;
   expressionOptions: TExpressionOptions<E>;
   adapter: IFilterAdapter<P, E>;
   configManager: IFilterConfigManager<P>;
@@ -160,9 +188,19 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
       options: params.options?.config,
     });
     // initialize expression
-    const initialExpression = this.helper.initializeExpression(params.initialExpression);
+    const externalOql = params.initialOqlQuery ?? extractOqlFromExternal(params.initialExpression);
+    const initialExpression = this.helper.initializeExpression(
+      externalOql !== null ? undefined : params.initialExpression
+    );
     this.initialFilterExpression = cloneDeep(initialExpression);
     this.expression = cloneDeep(initialExpression);
+    this.initialOqlQuery = externalOql;
+    this.oqlQuery = externalOql;
+    this.oqlDraft = externalOql;
+    this.isOqlDraftValid = true;
+    this.oqlResetVersion = 0;
+    this.initialIsOqlMode = externalOql !== null;
+    this.isOqlMode = externalOql !== null;
     this.expressionOptions = this.helper.initializeExpressionOptions(params.options?.expression);
     this.onExpressionChange = params.onExpressionChange;
     this.helper.setInitialVisibility(params.options?.visibility ?? DEFAULT_FILTER_VISIBILITY_OPTIONS);
@@ -172,6 +210,13 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
       id: observable,
       initialFilterExpression: observable,
       expression: observable,
+      isOqlMode: observable,
+      oqlQuery: observable,
+      oqlDraft: observable,
+      isOqlDraftValid: observable,
+      oqlResetVersion: observable,
+      initialIsOqlMode: observable,
+      initialOqlQuery: observable,
       expressionOptions: observable.struct,
       adapter: observable,
       configManager: observable,
@@ -190,6 +235,10 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
       canSaveView: computed,
       canUpdateView: computed,
       // actions
+      applyOql: action,
+      setOqlDraft: action,
+      switchToOql: action,
+      switchToBasic: action,
       resetExpression: action,
       findConditionsByPropertyAndOperator: action,
       findFirstConditionByPropertyAndOperator: action,
@@ -211,6 +260,9 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    * @returns True if the filter instance has any active filters, false otherwise.
    */
   get hasActiveFilters(): IFilterInstance<P, E>["hasActiveFilters"] {
+    if (this.isOqlMode) {
+      return Boolean(this.oqlQuery && this.oqlQuery.trim().length > 0);
+    }
     // if the expression is null, return false
     if (!this.expression) return false;
     // if there are no conditions, return false
@@ -224,6 +276,13 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    * @returns True if the filter instance has any changes, false otherwise.
    */
   get hasChanges(): IFilterInstance<P, E>["hasChanges"] {
+    if (this.isOqlMode || this.initialIsOqlMode) {
+      if (this.isOqlMode && !this.isOqlDraftValid) {
+        return false;
+      }
+      const currentOql = this.isOqlMode ? this._effectiveOqlString() : "";
+      return this.isOqlMode !== this.initialIsOqlMode || currentOql !== (this.initialOqlQuery?.trim() ?? "");
+    }
     return !deepCompareFilterExpressions(this.initialFilterExpression, this.expression);
   }
 
@@ -286,6 +345,13 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    * @returns True if the filter expression can be cleared, false otherwise.
    */
   get canClearFilters(): IFilterInstance<P, E>["canClearFilters"] {
+    if (this.isOqlMode) {
+      const hasOql = Boolean(
+        (this.oqlQuery && this.oqlQuery.trim().length > 0) || (this.oqlDraft && this.oqlDraft.trim().length > 0)
+      );
+      if (!hasOql) return false;
+      return this.clearFilterOptions ? !this.clearFilterOptions.isDisabled : true;
+    }
     if (!this.expression) return false;
     if (this.allConditionsForDisplay.length === 0) return false;
     return this.clearFilterOptions ? !this.clearFilterOptions.isDisabled : true;
@@ -296,6 +362,14 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    * @returns True if the filter instance can be saved, false otherwise.
    */
   get canSaveView(): IFilterInstance<P, E>["canSaveView"] {
+    if (this.isOqlMode) {
+      return (
+        this.isOqlDraftValid &&
+        this._effectiveOqlString().length > 0 &&
+        !!this.saveViewOptions &&
+        !this.saveViewOptions.isDisabled
+      );
+    }
     return this.hasActiveFilters && !!this.saveViewOptions && !this.saveViewOptions.isDisabled;
   }
 
@@ -322,12 +396,79 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
   });
 
   /**
+   * Applies an OQL query string and triggers filter change notification.
+   */
+  applyOql: IFilterInstance<P, E>["applyOql"] = action((oql) => {
+    this.isOqlMode = true;
+    this.oqlQuery = oql;
+    this.oqlDraft = oql;
+    this.isOqlDraftValid = true;
+    this.expression = null;
+    this._notifyExpressionChange();
+  });
+
+  /**
+   * Tracks the live OQL input draft and its syntax validity so Save/Update View
+   * reflects uncommitted valid edits and blocks invalid ones.
+   */
+  setOqlDraft: IFilterInstance<P, E>["setOqlDraft"] = action((draft, isValid) => {
+    this.oqlDraft = draft;
+    this.isOqlDraftValid = isValid;
+  });
+
+  /**
+   * Switches the filter bar into OQL mode, optionally seeding a draft OQL query.
+   */
+  switchToOql: IFilterInstance<P, E>["switchToOql"] = action((draftOql, shouldNotify = false) => {
+    this.isOqlMode = true;
+    this.expression = null;
+    if (draftOql !== undefined) {
+      this.oqlQuery = draftOql;
+    } else if (this.oqlQuery === null) {
+      this.oqlQuery = "";
+    }
+    this.oqlDraft = this.oqlQuery;
+    this.isOqlDraftValid = true;
+    if (shouldNotify) {
+      this._notifyExpressionChange();
+    }
+  });
+
+  /**
+   * Switches the filter bar back to basic visual filters, optionally loading converted filters.
+   */
+  switchToBasic: IFilterInstance<P, E>["switchToBasic"] = action((basicExpression, shouldNotify = true) => {
+    this.isOqlMode = false;
+    this.oqlQuery = null;
+    this.oqlDraft = null;
+    this.isOqlDraftValid = true;
+    if (basicExpression !== undefined) {
+      this.expression = this.helper.initializeExpression(basicExpression);
+    }
+    if (shouldNotify) {
+      this._notifyExpressionChange();
+    }
+  });
+
+  /**
    * Resets the filter expression to the initial expression.
    * @param externalExpression - The external expression to reset to.
    */
   resetExpression: IFilterInstance<P, E>["resetExpression"] = action(
     (externalExpression, shouldResetInitialExpression = true) => {
-      this.expression = this.helper.initializeExpression(externalExpression);
+      const externalOql = extractOqlFromExternal(externalExpression);
+      if (externalOql !== null) {
+        this.isOqlMode = true;
+        this.oqlQuery = externalOql;
+        this.expression = null;
+      } else {
+        this.isOqlMode = false;
+        this.oqlQuery = null;
+        this.expression = this.helper.initializeExpression(externalExpression);
+      }
+      this.oqlDraft = this.oqlQuery;
+      this.isOqlDraftValid = true;
+      this.oqlResetVersion += 1;
       if (shouldResetInitialExpression) {
         this._resetInitialFilterExpression();
       }
@@ -370,10 +511,18 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    */
   addCondition: IFilterInstance<P, E>["addCondition"] = action((groupOperator, condition, isNegation = false) => {
     const conditionValue = condition.value;
+    const hadActiveOql = this.isOqlMode && Boolean(this.oqlQuery?.trim());
+
+    if (this.isOqlMode) {
+      this.isOqlMode = false;
+      this.oqlQuery = null;
+      this.oqlDraft = null;
+      this.isOqlDraftValid = true;
+    }
 
     this.expression = this.helper.addConditionToExpression(this.expression, groupOperator, condition, isNegation);
 
-    if (hasValidValue(conditionValue)) {
+    if (hadActiveOql || hasValidValue(conditionValue)) {
       this._notifyExpressionChange();
     }
   });
@@ -501,8 +650,16 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    */
   clearFilters: IFilterInstance<P, E>["clearFilters"] = action(async () => {
     if (this.canClearFilters) {
-      const shouldNotify = shouldNotifyChangeForExpression(this.expression);
+      const shouldNotify = this.isOqlMode
+        ? Boolean(this.oqlQuery && this.oqlQuery.trim().length > 0)
+        : shouldNotifyChangeForExpression(this.expression);
       this.expression = null;
+      if (this.isOqlMode) {
+        this.oqlQuery = "";
+        this.oqlDraft = "";
+        this.isOqlDraftValid = true;
+        this.oqlResetVersion += 1;
+      }
       await this.clearFilterOptions?.onFilterClear();
       if (shouldNotify) {
         this._notifyExpressionChange();
@@ -517,6 +674,12 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    */
   saveView: IFilterInstance<P, E>["saveView"] = action(async () => {
     if (this.canSaveView && this.saveViewOptions) {
+      if (this.isOqlMode && this.isOqlDraftValid) {
+        const effective = this._effectiveOqlString();
+        if (effective !== (this.oqlQuery?.trim() ?? "")) {
+          this.applyOql(effective);
+        }
+      }
       await this.saveViewOptions.onViewSave(this._getExternalExpression());
     } else {
       console.warn("Cannot save view: invalid expression or missing options.");
@@ -528,6 +691,12 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
    */
   updateView: IFilterInstance<P, E>["updateView"] = action(async () => {
     if (this.canUpdateView && this.updateViewOptions) {
+      if (this.isOqlMode && this.isOqlDraftValid) {
+        const effective = this._effectiveOqlString();
+        if (effective !== (this.oqlQuery?.trim() ?? "")) {
+          this.applyOql(effective);
+        }
+      }
       await this.updateViewOptions.onViewUpdate(this._getExternalExpression());
       this._resetInitialFilterExpression();
     } else {
@@ -550,17 +719,27 @@ export class FilterInstance<P extends TFilterProperty, E extends TExternalFilter
   /**
    * Resets the initial filter expression to the current expression.
    */
+  private _effectiveOqlString(): string {
+    return (this.oqlDraft !== null ? this.oqlDraft : (this.oqlQuery ?? "")).trim();
+  }
+
   private _resetInitialFilterExpression(): void {
     this.initialFilterExpression = cloneDeep(this.expression);
+    this.initialIsOqlMode = this.isOqlMode;
+    this.initialOqlQuery = this.oqlQuery;
   }
 
   /**
    * Returns the external filter representation of the filter instance.
    * @returns The external filter representation of the filter instance.
    */
-  private _getExternalExpression = computedFn(() =>
-    this.adapter.toExternal(sanitizeAndStabilizeExpression(toJS(this.expression)))
-  );
+  private _getExternalExpression = computedFn(() => {
+    if (this.isOqlMode) {
+      const trimmed = this.oqlQuery?.trim() ?? "";
+      return (trimmed ? { oql: trimmed } : {}) as unknown as E;
+    }
+    return this.adapter.toExternal(sanitizeAndStabilizeExpression(toJS(this.expression)));
+  });
 
   /**
    * Notifies the parent component of the expression change.

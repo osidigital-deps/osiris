@@ -158,6 +158,7 @@ class WorkspaceUserProfileIssuesEndpoint(BaseAPIView):
         # Apply annotations to the issue queryset
         issue_queryset = self.apply_annotations(issue_queryset)
 
+        order_by_param = getattr(request, "_oql_order_by", None) or order_by_param
         # Issue queryset
         issue_queryset, order_by_param = order_issue_queryset(
             issue_queryset=issue_queryset, order_by_param=order_by_param

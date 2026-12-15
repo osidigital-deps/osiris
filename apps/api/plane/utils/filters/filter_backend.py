@@ -26,25 +26,87 @@ class ComplexFilterBackend(filters.BaseFilterBackend):
     """
 
     filter_param = "filters"
+    oql_param = "oql"
     default_max_depth = 5
 
+    def _apply_oql(self, request, queryset, view, oql_strings):
+        """Compile non-empty OQL strings, apply their Q filters, and stash ORDER BY on request."""
+        from plane.db.models import Workspace
+        from plane.utils.oql import OqlError, compile_oql
+
+        non_empty = [q.strip() for q in oql_strings if isinstance(q, str) and q.strip()]
+        if not non_empty:
+            return queryset
+
+        kwargs = getattr(view, "kwargs", None) or {}
+        project_id = kwargs.get("project_id") or (
+            request.query_params.get("project") if request is not None else None
+        )
+        workspace_id = None
+        slug = kwargs.get("slug")
+        if slug:
+            workspace_id = Workspace.objects.filter(slug=slug).values_list("id", flat=True).first()
+        user = getattr(request, "user", None) if request is not None else None
+
+        order_by = None
+        for oql_text in non_empty:
+            try:
+                compiled = compile_oql(
+                    oql_text,
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    user=user,
+                )
+            except OqlError as exc:
+                raise DRFValidationError(exc.to_dict()) from exc
+
+            if compiled.has_filter:
+                queryset = queryset.filter(compiled.q)
+            if compiled.order_by:
+                order_by = compiled.order_by
+
+        if order_by and request is not None:
+            request._oql_order_by = order_by
+
+        return queryset
+
     def filter_queryset(self, request, queryset, view, filter_data=None):
-        """Normalize filter input and apply JSON-based filtering.
+        """Normalize filter input and apply JSON-based filtering and OQL filtering.
 
         Accepts explicit `filter_data` (dict or JSON string) or reads the
-        `filter` query parameter. Enforces JSON-only filtering.
+        `filters` and `oql` query parameters. Enforces JSON-only filtering.
         """
         try:
+            oql_strings = []
+            if request is not None:
+                query_oql = request.query_params.get(self.oql_param)
+                if query_oql:
+                    oql_strings.append(query_oql)
+
             if filter_data is not None:
                 normalized = self._normalize_filter_data(filter_data, "filter_data")
-                return self._apply_json_filter(queryset, normalized, view)
+                if isinstance(normalized, dict) and "oql" in normalized:
+                    normalized = dict(normalized)
+                    embedded_oql = normalized.pop("oql", None)
+                    if embedded_oql:
+                        oql_strings.insert(0, embedded_oql)
+                if normalized:
+                    queryset = self._apply_json_filter(queryset, normalized, view)
+                return self._apply_oql(request, queryset, view, oql_strings)
 
-            filter_string = request.query_params.get(self.filter_param, None)
+            filter_string = request.query_params.get(self.filter_param, None) if request is not None else None
             if not filter_string:
-                return queryset
+                return self._apply_oql(request, queryset, view, oql_strings)
 
             normalized = self._normalize_filter_data(filter_string, "filter")
-            return self._apply_json_filter(queryset, normalized, view)
+            if isinstance(normalized, dict) and "oql" in normalized:
+                normalized = dict(normalized)
+                embedded_oql = normalized.pop("oql", None)
+                if embedded_oql:
+                    oql_strings.insert(0, embedded_oql)
+            if normalized:
+                queryset = self._apply_json_filter(queryset, normalized, view)
+            return self._apply_oql(request, queryset, view, oql_strings)
         except DRFValidationError:
             # Propagate validation errors unchanged
             raise

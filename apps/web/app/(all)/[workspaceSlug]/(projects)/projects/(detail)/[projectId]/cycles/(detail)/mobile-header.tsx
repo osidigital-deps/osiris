@@ -18,6 +18,7 @@ import { CustomMenu } from "@plane/ui";
 import { WorkItemsModal } from "@/components/analytics/work-items/modal";
 import { DisplayFiltersSelection, FiltersDropdown } from "@/components/issues/issue-layouts/filters";
 import { IssueLayoutIcon } from "@/components/issues/issue-layouts/layout-icon";
+import { WorkItemFiltersToggle } from "@/components/work-item-filters/filters-toggle";
 // hooks
 import { useCycle } from "@/hooks/store/use-cycle";
 import { useIssues } from "@/hooks/store/use-issues";
@@ -109,7 +110,7 @@ export const CycleIssuesMobileHeader = observer(function CycleIssuesMobileHeader
         >
           {SUPPORTED_LAYOUTS.map((layout, index) => (
             <CustomMenu.MenuItem
-              key={ISSUE_LAYOUTS[index].key}
+              key={layout.key}
               onClick={() => {
                 handleLayoutChange(ISSUE_LAYOUTS[index].key);
               }}
@@ -146,12 +147,17 @@ export const CycleIssuesMobileHeader = observer(function CycleIssuesMobileHeader
           </FiltersDropdown>
         </div>
 
-        <span
+        <div className="flex flex-grow items-center justify-center border-l border-subtle px-2">
+          {cycleId && <WorkItemFiltersToggle entityType={EIssuesStoreType.CYCLE} entityId={cycleId.toString()} />}
+        </div>
+
+        <button
+          type="button"
           onClick={() => setAnalyticsModal(true)}
           className="flex flex-grow justify-center border-l border-subtle text-13 text-secondary"
         >
           {t("common.analytics")}
-        </span>
+        </button>
       </div>
     </>
   );

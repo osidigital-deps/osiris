@@ -127,7 +127,7 @@ class CycleIssueViewSet(BaseViewSet):
         # Applying annotations to the issue queryset
         issue_queryset = self.apply_annotations(issue_queryset)
 
-        order_by_param = request.GET.get("order_by", "-created_at")
+        order_by_param = getattr(request, "_oql_order_by", None) or request.GET.get("order_by", "-created_at")
         # Issue queryset
         issue_queryset, order_by_param = order_issue_queryset(
             issue_queryset=issue_queryset, order_by_param=order_by_param

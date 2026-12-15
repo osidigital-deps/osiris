@@ -18,6 +18,7 @@ import { CustomMenu } from "@plane/ui";
 import { WorkItemsModal } from "@/components/analytics/work-items/modal";
 import { DisplayFiltersSelection, FiltersDropdown } from "@/components/issues/issue-layouts/filters";
 import { IssueLayoutIcon } from "@/components/issues/issue-layouts/layout-icon";
+import { WorkItemFiltersToggle } from "@/components/work-item-filters/filters-toggle";
 // hooks
 import { useIssues } from "@/hooks/store/use-issues";
 import { useModule } from "@/hooks/store/use-module";
@@ -124,6 +125,10 @@ export const ModuleIssuesMobileHeader = observer(function ModuleIssuesMobileHead
               moduleViewDisabled={!currentProjectDetails?.module_view}
             />
           </FiltersDropdown>
+        </div>
+
+        <div className="flex flex-grow items-center justify-center border-l border-subtle px-2">
+          {moduleId && <WorkItemFiltersToggle entityType={EIssuesStoreType.MODULE} entityId={moduleId.toString()} />}
         </div>
 
         <button

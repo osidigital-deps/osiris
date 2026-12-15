@@ -150,7 +150,7 @@ class IssueListEndpoint(BaseAPIView):
             .distinct()
         )
 
-        order_by_param = request.GET.get("order_by", "-created_at")
+        order_by_param = getattr(request, "_oql_order_by", None) or request.GET.get("order_by", "-created_at")
         # Issue queryset
         issue_queryset, _ = order_issue_queryset(issue_queryset=issue_queryset, order_by_param=order_by_param)
 
@@ -293,6 +293,7 @@ class IssueViewSet(BaseViewSet):
         # Applying annotations to the issue queryset
         issue_queryset = self.apply_annotations(issue_queryset)
 
+        order_by_param = getattr(request, "_oql_order_by", None) or order_by_param
         # Issue queryset
         issue_queryset, order_by_param = order_issue_queryset(
             issue_queryset=issue_queryset, order_by_param=order_by_param
@@ -1093,7 +1094,7 @@ class IssueDetailEndpoint(BaseAPIView):
         # Applying annotations to the issue queryset
         issue = self.apply_annotations(issue)
 
-        order_by_param = request.GET.get("order_by", "-created_at")
+        order_by_param = getattr(request, "_oql_order_by", None) or request.GET.get("order_by", "-created_at")
 
         # Issue queryset
         issue, order_by_param = order_issue_queryset(issue_queryset=issue, order_by_param=order_by_param)

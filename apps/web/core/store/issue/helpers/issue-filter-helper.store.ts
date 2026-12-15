@@ -28,6 +28,7 @@ import type {
 import { EIssueLayoutTypes } from "@plane/types";
 // helpers
 import { getComputedDisplayFilters, getComputedDisplayProperties } from "@plane/utils";
+import { extractOqlOrderBy } from "@/lib/oql/oql";
 // lib
 import { storage } from "@/lib/local-storage";
 
@@ -116,6 +117,12 @@ export class IssueFilterHelperStore implements IIssueFilterHelperStore {
 
     // work item filters
     if (richFilters) issueFiltersParams.filters = JSON.stringify(richFilters);
+    if (richFilters && "oql" in richFilters && typeof richFilters.oql === "string") {
+      const queryOrderBy = extractOqlOrderBy(richFilters.oql);
+      if (queryOrderBy && acceptableParamsByLayout.includes("order_by")) {
+        issueFiltersParams.order_by = queryOrderBy;
+      }
+    }
 
     if (displayFilters?.layout) issueFiltersParams.layout = displayFilters?.layout;
 

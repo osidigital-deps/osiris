@@ -138,7 +138,11 @@ export type TWorkItemFilterAndGroup = {
 
 export type TWorkItemFilterGroup = TWorkItemFilterAndGroup;
 
-export type TWorkItemFilterExpressionData = TWorkItemFilterConditionData | TWorkItemFilterGroup;
+export type TWorkItemOqlFilter = {
+  oql: string;
+};
+
+export type TWorkItemFilterExpressionData = TWorkItemFilterConditionData | TWorkItemFilterGroup | TWorkItemOqlFilter;
 
 export type TWorkItemFilterExpression = CompleteOrEmpty<TWorkItemFilterExpressionData>;
 

@@ -8,7 +8,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import useSWR from "swr";
-import { ChevronDown, ChevronRight, Crown, Layers, Search, Timer, UserCheck, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Code2, Crown, Layers, Search, Timer, UserCheck, X } from "lucide-react";
 import { PriorityIcon } from "@plane/propel/icons";
 import { TOAST_TYPE, setToast } from "@plane/propel/toast";
 import type { TIssue, TIssuePriorities } from "@plane/types";
@@ -19,6 +19,7 @@ import { DateDropdown } from "@/components/dropdowns/date";
 import { MemberDropdown } from "@/components/dropdowns/member/dropdown";
 import { StateDropdown } from "@/components/dropdowns/state/dropdown";
 import { IssueTypeIcon } from "@/components/issues/issue-type-icon";
+import { OqlQueryBar } from "@/components/rich-filters/oql-query-bar";
 import { LogTimeModal } from "@/components/timesheets/issue-time-log";
 // hooks
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
@@ -27,6 +28,7 @@ import { useModule } from "@/hooks/store/use-module";
 import { useProject } from "@/hooks/store/use-project";
 import { useProjectState } from "@/hooks/store/use-project-state";
 import { useUser } from "@/hooks/store/user";
+import { useOqlContext } from "@/hooks/use-oql-context";
 import { useNarrowScreen } from "@/hooks/use-narrow-screen";
 import { useProjectIssueTypes } from "@/hooks/use-project-issue-types";
 // services
@@ -152,9 +154,10 @@ const savePrefs = (projectId: string, prefs: TPrefs) => {
 };
 
 /** All work items of the project, page by page. */
-const fetchAllIssues = async (workspaceSlug: string, projectId: string): Promise<TPlannerIssue[]> => {
+const fetchAllIssues = async (workspaceSlug: string, projectId: string, oql?: string): Promise<TPlannerIssue[]> => {
   const all: TPlannerIssue[] = [];
   let cursor = "1000:0:0";
+  const trimmedOql = oql?.trim();
   for (let page = 0; page < 20; page++) {
     // pages follow a cursor, so they have to be fetched one after another
     // oxlint-disable-next-line no-await-in-loop
@@ -162,6 +165,7 @@ const fetchAllIssues = async (workspaceSlug: string, projectId: string): Promise
       per_page: 1000,
       cursor,
       order_by: "sort_order",
+      ...(trimmedOql ? { oql: trimmedOql } : {}),
     });
     const results = response?.results;
     if (Array.isArray(results)) all.push(...(results as unknown as TPlannerIssue[]));
@@ -209,15 +213,60 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
   const [assigneeMode, setAssigneeMode] = useState<TAssigneeMode>("add");
   const [pickedAssignees, setPickedAssignees] = useState<string[]>([]);
   const [isBulkSaving, setIsBulkSaving] = useState(false);
+  const [plannerOql, setPlannerOql] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    const params = new URLSearchParams(window.location.search);
+    return params.get("oql") ?? "";
+  });
+  const [showOqlBar, setShowOqlBar] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const params = new URLSearchParams(window.location.search);
+    return Boolean((params.get("oql") ?? "").trim());
+  });
+  const oqlContext = useOqlContext({ workspaceSlug, projectId });
   const scrollRef = useRef<HTMLDivElement>(null);
+  const prevProjectIdRef = useRef(projectId);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const nextOql = (params.get("oql") ?? "").trim();
+    setPlannerOql(nextOql);
+    setShowOqlBar(Boolean(nextOql));
+  }, [projectId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || prevProjectIdRef.current !== projectId) return;
+    const url = new URL(window.location.href);
+    const trimmed = plannerOql.trim();
+    let changed = false;
+    if (trimmed) {
+      if ((url.searchParams.get("oql") ?? "") !== trimmed) {
+        url.searchParams.set("oql", trimmed);
+        changed = true;
+      }
+    } else if (url.searchParams.has("oql")) {
+      url.searchParams.delete("oql");
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState(null, "", url.toString());
+    }
+  }, [plannerOql, projectId]);
 
   const {
     data: issues,
     mutate,
     isLoading,
-  } = useSWR(`PLANNER_ISSUES_${workspaceSlug}_${projectId}`, () => fetchAllIssues(workspaceSlug, projectId), {
-    revalidateOnFocus: false,
-  });
+  } = useSWR(
+    ["PLANNER_ISSUES", workspaceSlug, projectId, plannerOql] as const,
+    ([, slug, pid, oql]) => fetchAllIssues(slug, pid, oql),
+    {
+      revalidateOnFocus: false,
+    }
+  );
 
   useEffect(() => {
     if (!getProjectStates(projectId)) void fetchProjectStates(workspaceSlug, projectId);
@@ -878,6 +927,20 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
+          <button
+            type="button"
+            aria-pressed={showOqlBar}
+            onClick={() => setShowOqlBar((prev) => !prev)}
+            title="Toggle OQL (OSIris Query Language) bar"
+            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-caption-sm-medium ${
+              showOqlBar || plannerOql.trim()
+                ? "border-accent-strong bg-layer-1 text-accent-primary"
+                : "border-subtle text-secondary hover:bg-layer-1"
+            }`}
+          >
+            <Code2 className="size-3.5" />
+            OQL
+          </button>
           <select
             aria-label="Filter by lead"
             className={selectClass}
@@ -958,6 +1021,19 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
           </button>
         </div>
       </div>
+
+      {showOqlBar && (
+        <div className="border-b border-subtle bg-surface-1 px-page-x py-2">
+          <OqlQueryBar
+            value={plannerOql}
+            onApply={(q) => setPlannerOql(q)}
+            onClear={() => setPlannerOql("")}
+            context={oqlContext}
+            compact
+            focusOnMount={!plannerOql}
+          />
+        </div>
+      )}
 
       {/* summary + legend */}
       <div className="flex flex-wrap items-center gap-3 px-page-x py-1.5 text-caption-sm-regular text-tertiary">

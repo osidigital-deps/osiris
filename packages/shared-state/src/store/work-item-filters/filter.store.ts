@@ -31,6 +31,7 @@ export interface IWorkItemFilterStore {
   filters: Map<TWorkItemFilterKey, IWorkItemFilterInstance>; // key is the entity id (project, cycle, workspace, teamspace, etc)
   getFilter: (entityType: EIssuesStoreType, entityId: string) => IWorkItemFilterInstance | undefined;
   getOrCreateFilter: (params: TGetOrCreateFilterParams) => IWorkItemFilterInstance;
+  registerFilter: (entityType: EIssuesStoreType, entityId: string, filter: IWorkItemFilterInstance) => void;
   resetExpression: (entityType: EIssuesStoreType, entityId: string, expression: TWorkItemFilterExpression) => void;
   updateFilterExpressionFromConditions: (
     entityType: EIssuesStoreType,
@@ -43,7 +44,7 @@ export interface IWorkItemFilterStore {
     entityId: string,
     condition: TWorkItemFilterCondition
   ) => void;
-  deleteFilter: (entityType: EIssuesStoreType, entityId: string) => void;
+  deleteFilter: (entityType: EIssuesStoreType, entityId: string, filterInstance?: IWorkItemFilterInstance) => void;
 }
 
 export class WorkItemFilterStore implements IWorkItemFilterStore {
@@ -55,6 +56,7 @@ export class WorkItemFilterStore implements IWorkItemFilterStore {
     makeObservable(this, {
       filters: observable,
       getOrCreateFilter: action,
+      registerFilter: action,
       resetExpression: action,
       updateFilterExpressionFromConditions: action,
       deleteFilter: action,
@@ -103,6 +105,17 @@ export class WorkItemFilterStore implements IWorkItemFilterStore {
     this.filters.set(filterKey, newFilter);
 
     return newFilter;
+  });
+
+  /**
+   * Registers (or re-registers) a filter instance under its entity key.
+   * Safe to call from React StrictMode / remount effects without replacing existing state.
+   */
+  registerFilter: IWorkItemFilterStore["registerFilter"] = action((entityType, entityId, filter) => {
+    const filterKey = this._getFilterKey(entityType, entityId);
+    if (this.filters.get(filterKey) !== filter) {
+      this.filters.set(filterKey, filter);
+    }
   });
 
   /**
@@ -188,12 +201,17 @@ export class WorkItemFilterStore implements IWorkItemFilterStore {
   );
 
   /**
-   * Deletes a filter instance.
+   * Deletes a filter instance if no specific instance was passed or it matches the active instance.
    * @param entityType - The entity type.
    * @param entityId - The entity id.
+   * @param filterInstance - Optional instance guard to prevent stale unmount cleanups from removing a newer mount's filter.
    */
-  deleteFilter: IWorkItemFilterStore["deleteFilter"] = action((entityType, entityId) => {
-    this.filters.delete(this._getFilterKey(entityType, entityId));
+  deleteFilter: IWorkItemFilterStore["deleteFilter"] = action((entityType, entityId, filterInstance) => {
+    const filterKey = this._getFilterKey(entityType, entityId);
+    if (filterInstance && this.filters.get(filterKey) !== filterInstance) {
+      return;
+    }
+    this.filters.delete(filterKey);
   });
 
   // ------------ private helpers ------------

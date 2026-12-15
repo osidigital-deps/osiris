@@ -11,11 +11,13 @@ import type { TWorkItemFilterExpression, TWorkItemFilterProperty } from "@plane/
 // components
 import type { TFiltersRowProps } from "@/components/rich-filters/filters-row";
 import { FiltersRow } from "@/components/rich-filters/filters-row";
+import { useOqlContext } from "@/hooks/use-oql-context";
 
 type TWorkItemFiltersRowProps = TFiltersRowProps<TWorkItemFilterProperty, TWorkItemFilterExpression> & {
   filter: IWorkItemFilterInstance;
 };
 
 export const WorkItemFiltersRow = observer(function WorkItemFiltersRow(props: TWorkItemFiltersRowProps) {
-  return <FiltersRow {...props} />;
+  const oqlContext = useOqlContext();
+  return <FiltersRow {...props} enableOql oqlContext={oqlContext} />;
 });
