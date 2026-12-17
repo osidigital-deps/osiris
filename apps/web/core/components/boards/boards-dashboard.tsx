@@ -302,7 +302,7 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
               setNewBoardProjectId(projectFilter !== "all" && projectFilter !== "workspace-only" ? projectFilter : "");
               setCreateModalOpen(true);
             }}
-            className="text-xs shadow-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3.5 py-2 font-medium text-white transition-colors hover:bg-accent-primary/90"
+            className="text-xs shadow-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3.5 py-2 font-medium text-on-color transition-colors hover:bg-accent-primary/90"
           >
             <Plus className="size-4" />
             Create new
@@ -479,12 +479,12 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
                           className={cn(
                             "rounded-md p-1 transition-colors",
                             board.is_starred
-                              ? "text-amber-500"
+                              ? "text-warning-primary"
                               : "text-tertiary opacity-0 group-hover:opacity-100 hover:bg-surface-2"
                           )}
                           title={board.is_starred ? "Unstar" : "Star board"}
                         >
-                          <Star className={cn("size-4", board.is_starred && "fill-amber-400")} />
+                          <Star className={cn("size-4", board.is_starred && "fill-current")} />
                         </button>
                         <div className="relative">
                           <button
@@ -664,10 +664,10 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
                             onClick={(e) => void handleToggleStar(e, board)}
                             className={cn(
                               "rounded p-1 hover:bg-surface-2",
-                              board.is_starred ? "text-amber-500" : "text-tertiary"
+                              board.is_starred ? "text-warning-primary" : "text-tertiary"
                             )}
                           >
-                            <Star className={cn("size-3.5", board.is_starred && "fill-amber-400")} />
+                            <Star className={cn("size-3.5", board.is_starred && "fill-current")} />
                           </button>
                           <button
                             type="button"

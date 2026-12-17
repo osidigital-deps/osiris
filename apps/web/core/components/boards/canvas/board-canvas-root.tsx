@@ -81,7 +81,16 @@ interface HistorySnapshot {
 
 type InteractionState =
   | { kind: "idle" }
-  | { kind: "pan"; pointerId: number; startClientX: number; startClientY: number; startVx: number; startVy: number }
+  | {
+      kind: "pan";
+      pointerId: number;
+      startClientX: number;
+      startClientY: number;
+      startVx: number;
+      startVy: number;
+      isRightButton?: boolean;
+      moved?: boolean;
+    }
   | {
       kind: "drag";
       pointerId: number;
@@ -176,6 +185,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
 
   // Clipboard & interaction refs
   const clipboardRef = useRef<TBoardNode[]>([]);
+  const suppressNextContextMenuRef = useRef(false);
   const [interaction, setInteraction] = useState<InteractionState>({ kind: "idle" });
   const interactionRef = useRef<InteractionState>({ kind: "idle" });
   const updateInteraction = (next: InteractionState) => {
@@ -203,8 +213,9 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   edgesRef.current = edges;
   viewportRef.current = viewport;
 
-  // Measure container
+  // Measure container (must re-run after isLoading flips to false so containerRef.current exists)
   useEffect(() => {
+    if (isLoading) return;
     const el = containerRef.current;
     if (!el) return;
     const updateSize = () => setContainerSize({ width: el.clientWidth, height: el.clientHeight });
@@ -212,7 +223,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [isLoading]);
 
   // Load board from backend
   useEffect(() => {
@@ -410,7 +421,9 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   };
 
   // Native wheel handler for buttery trackpad pan + pinch/Ctrl zoom toward cursor
+  // Must depend on isLoading so it binds once the canvas container mounts after loading finishes
   useEffect(() => {
+    if (isLoading) return;
     const el = containerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
@@ -439,7 +452,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [isLoading]);
 
   // Delete / Duplicate / Layering
   const handleDeleteSelection = useCallback(() => {
@@ -795,15 +808,17 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
       }
     }
 
-    // Middle mouse, Space+drag, Hand tool, or single-finger touch pan when in select/hand mode on iPad
-    if (e.button === 1 || spacePressed || activeTool === "hand") {
+    // Middle mouse, right-click drag (Miro pan), Space+drag, or Hand tool -> Pan
+    if (e.button === 1 || e.button === 2 || spacePressed || activeTool === "hand") {
       updateInteraction({
         kind: "pan",
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        startVx: viewport.x,
-        startVy: viewport.y,
+        startVx: viewportRef.current.x,
+        startVy: viewportRef.current.y,
+        isRightButton: e.button === 2,
+        moved: false,
       });
       return;
     }
@@ -854,14 +869,15 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   // Pointer down on a node
   const handleNodePointerDown = (e: React.PointerEvent, node: TBoardNode) => {
     const isStylus = e.pointerType === "pen";
-    // Let pen/eraser/hand/space pass straight through to the canvas so you can write or annotate ON TOP of frames, stickies, and tickets!
+    // Let pen/eraser/hand/space/middle/right-drag pass straight through to the canvas
     if (
       spacePressed ||
       activeTool === "hand" ||
       activeTool === "draw" ||
       activeTool === "eraser" ||
       (isStylus && stylusAutoDraw) ||
-      e.button === 1
+      e.button === 1 ||
+      e.button === 2
     ) {
       return;
     }
@@ -963,9 +979,13 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     });
   };
 
-  // Right-click context menu on canvas or node
+  // Right-click context menu on canvas or node (suppressed if user right-dragged to pan)
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
+    if (suppressNextContextMenuRef.current) {
+      suppressNextContextMenuRef.current = false;
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -1021,6 +1041,10 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
       if (cur.kind === "pan") {
         const dx = e.clientX - cur.startClientX;
         const dy = e.clientY - cur.startClientY;
+        if (cur.isRightButton && Math.hypot(dx, dy) > 4) {
+          cur.moved = true;
+          suppressNextContextMenuRef.current = true;
+        }
         setViewport((prev) => ({ ...prev, x: cur.startVx + dx, y: cur.startVy + dy }));
         return;
       }
@@ -1451,7 +1475,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     return (
       <div className="flex h-full w-full items-center justify-center bg-surface-2/40">
         <div className="text-xs shadow-sm flex items-center gap-2.5 rounded-xl border border-subtle bg-surface-1 px-4 py-3 font-medium text-secondary">
-          <Loader2 className="text-blue-600 size-4 animate-spin" />
+          <Loader2 className="size-4 animate-spin text-accent-primary" />
           Loading infinite canvas...
         </div>
       </div>
@@ -1590,7 +1614,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         {/* Marquee Selection Box */}
         {marqueeRect && (
           <div
-            className="border-blue-500 bg-blue-500/10 pointer-events-none absolute border"
+            className="pointer-events-none absolute border border-accent-strong bg-accent-subtle/40"
             style={{
               left: marqueeRect.x,
               top: marqueeRect.y,
@@ -1635,7 +1659,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
                 setEditingTitle(false);
               }
             }}
-            className="border-blue-500 text-xs h-7 w-48 rounded-md border bg-surface-1 px-2 font-semibold text-primary focus:outline-none"
+            className="text-xs h-7 w-48 rounded-md border border-accent-strong bg-surface-1 px-2 font-semibold text-primary focus:outline-none"
           />
         ) : (
           <button
@@ -1658,9 +1682,12 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           type="button"
           onClick={() => void handleToggleStar()}
           title={board?.is_starred ? "Remove star" : "Star board"}
-          className={cn("rounded-md p-1 hover:bg-surface-2", board?.is_starred ? "text-amber-500" : "text-tertiary")}
+          className={cn(
+            "rounded-md p-1 hover:bg-surface-2",
+            board?.is_starred ? "text-warning-primary" : "text-tertiary"
+          )}
         >
-          <Star className={cn("size-3.5", board?.is_starred && "fill-amber-400")} />
+          <Star className={cn("size-3.5", board?.is_starred && "fill-current")} />
         </button>
 
         <div className="bg-subtle mx-0.5 h-4 w-px" />
@@ -1675,7 +1702,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
             "Unsaved"
           ) : (
             <>
-              <Check className="text-emerald-500 size-3" />
+              <Check className="size-3 text-success-primary" />
               Saved
             </>
           )}
@@ -1752,7 +1779,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           className={cn(
             "flex size-7 items-center justify-center rounded-lg",
             snapToGrid
-              ? "bg-blue-50 text-blue-600 dark:bg-blue-950/50"
+              ? "bg-accent-subtle text-accent-primary"
               : showGrid
                 ? "text-primary hover:bg-surface-2"
                 : "text-tertiary hover:bg-surface-2"
@@ -1780,7 +1807,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
             setTicketModalTab("link");
             setTicketModalOpen(true);
           }}
-          className="bg-blue-600 text-xs shadow-xs hover:bg-blue-700 inline-flex h-7 items-center gap-1.5 rounded-lg px-3 font-semibold text-white transition-colors"
+          className="text-xs shadow-xs inline-flex h-7 items-center gap-1.5 rounded-lg bg-accent-primary px-3 font-semibold text-on-color transition-colors hover:bg-accent-primary-hover"
         >
           <Ticket className="size-3.5" />
           Add Ticket
@@ -1854,7 +1881,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
                     setTicketModalOpen(true);
                     setContextMenu(null);
                   }}
-                  className="text-blue-600 dark:text-blue-400 flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium hover:bg-surface-2"
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium text-accent-primary hover:bg-surface-2"
                 >
                   <Ticket className="size-3.5" />
                   Convert to Plane Ticket
@@ -1931,7 +1958,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-surface-2"
               >
-                <StickyNote className="text-amber-500 size-3.5" />
+                <StickyNote className="size-3.5 text-warning-primary" />
                 Add sticky note here
               </button>
               <button
@@ -1954,7 +1981,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
                   setTicketModalOpen(true);
                   setContextMenu(null);
                 }}
-                className="text-blue-600 dark:text-blue-400 flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium hover:bg-surface-2"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium text-accent-primary hover:bg-surface-2"
               >
                 <Ticket className="size-3.5" />
                 Link or create ticket here
@@ -2011,7 +2038,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
                   setTicketModalTab("link");
                   setTicketModalOpen(true);
                 }}
-                className="bg-blue-600 text-xs hover:bg-blue-700 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-white"
+                className="text-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3 py-1.5 font-medium text-on-color hover:bg-accent-primary-hover"
               >
                 <Ticket className="size-3.5" />
                 Add Ticket (I)
@@ -2070,7 +2097,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
             onClick={() => setShowMinimap((v) => !v)}
             className={cn(
               "flex size-7 items-center justify-center rounded-lg",
-              showMinimap ? "bg-blue-50 text-blue-600 dark:bg-blue-950/50" : "text-secondary hover:bg-surface-2"
+              showMinimap ? "bg-accent-subtle text-accent-primary" : "text-secondary hover:bg-surface-2"
             )}
           >
             <MapIcon className="size-3.5" />
@@ -2081,7 +2108,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
             onClick={() => setShowShortcuts((v) => !v)}
             className={cn(
               "flex size-7 items-center justify-center rounded-lg",
-              showShortcuts ? "bg-blue-50 text-blue-600 dark:bg-blue-950/50" : "text-secondary hover:bg-surface-2"
+              showShortcuts ? "bg-accent-subtle text-accent-primary" : "text-secondary hover:bg-surface-2"
             )}
           >
             <HelpCircle className="size-3.5" />

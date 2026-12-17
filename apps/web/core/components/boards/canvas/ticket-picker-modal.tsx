@@ -192,7 +192,7 @@ export function TicketPickerModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-subtle px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <span className="bg-blue-600/10 text-blue-600 dark:text-blue-400 flex size-8 items-center justify-center rounded-lg">
+            <span className="flex size-8 items-center justify-center rounded-lg bg-accent-subtle text-accent-primary">
               <Ticket className="size-4" />
             </span>
             <div>
@@ -224,7 +224,7 @@ export function TicketPickerModal({
               className={cn(
                 "text-xs inline-flex items-center gap-1.5 border-b-2 px-3 pb-2.5 font-semibold transition-colors",
                 tab === "link"
-                  ? "border-blue-600 text-blue-600 dark:text-blue-400"
+                  ? "border-accent-strong text-accent-primary"
                   : "border-transparent text-secondary hover:text-primary"
               )}
             >
@@ -237,7 +237,7 @@ export function TicketPickerModal({
               className={cn(
                 "text-xs inline-flex items-center gap-1.5 border-b-2 px-3 pb-2.5 font-semibold transition-colors",
                 tab === "create"
-                  ? "border-blue-600 text-blue-600 dark:text-blue-400"
+                  ? "border-accent-strong text-accent-primary"
                   : "border-transparent text-secondary hover:text-primary"
               )}
             >
@@ -259,13 +259,13 @@ export function TicketPickerModal({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search by title or key (e.g. ENG-42)..."
-                  className="text-xs focus:border-blue-500 h-9 w-full rounded-lg border border-subtle bg-surface-1 pr-3 pl-9 text-primary focus:outline-none"
+                  className="text-xs h-9 w-full rounded-lg border border-subtle bg-surface-1 pr-3 pl-9 text-primary focus:border-accent-strong focus:outline-none"
                 />
               </div>
               <select
                 value={filterProjectId}
                 onChange={(e) => setFilterProjectId(e.target.value)}
-                className="text-xs focus:border-blue-500 h-9 max-w-[200px] rounded-lg border border-subtle bg-surface-1 px-2.5 text-primary focus:outline-none"
+                className="text-xs h-9 max-w-[200px] rounded-lg border border-subtle bg-surface-1 px-2.5 text-primary focus:border-accent-strong focus:outline-none"
               >
                 <option value="">All projects</option>
                 {projects.map((p) => (
@@ -292,7 +292,7 @@ export function TicketPickerModal({
                       setCreateTitle(query);
                       setTab("create");
                     }}
-                    className="bg-blue-600 text-xs hover:bg-blue-700 mt-2.5 inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-white"
+                    className="text-xs mt-2.5 inline-flex items-center gap-1 rounded-lg bg-accent-primary px-3 py-1.5 font-medium text-on-color hover:bg-accent-primary-hover"
                   >
                     <Plus className="size-3.5" />
                     Create &quot;{query || "new ticket"}&quot; instead
@@ -311,14 +311,16 @@ export function TicketPickerModal({
                         className={cn(
                           "flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
                           isChecked
-                            ? "border-blue-500 bg-blue-50/70 dark:bg-blue-950/30"
+                            ? "border-accent-strong bg-accent-subtle/70"
                             : "border-transparent hover:bg-surface-2/70"
                         )}
                       >
                         <span
                           className={cn(
                             "flex size-4 flex-shrink-0 items-center justify-center rounded border",
-                            isChecked ? "border-blue-600 bg-blue-600 text-white" : "border-strong bg-surface-1"
+                            isChecked
+                              ? "border-accent-strong bg-accent-primary text-on-color"
+                              : "border-strong bg-surface-1"
                           )}
                         >
                           {isChecked && <Check className="size-3" />}
@@ -367,7 +369,7 @@ export function TicketPickerModal({
                   type="button"
                   disabled={selectedIds.size === 0}
                   onClick={handleConfirmLink}
-                  className="bg-blue-600 text-xs hover:bg-blue-700 rounded-lg px-4 py-1.5 font-medium text-white disabled:opacity-45"
+                  className="text-xs rounded-lg bg-accent-primary px-4 py-1.5 font-medium text-on-color hover:bg-accent-primary-hover disabled:opacity-45"
                 >
                   Add {selectedIds.size > 0 ? `${selectedIds.size} ` : ""}to board
                 </button>
@@ -392,7 +394,7 @@ export function TicketPickerModal({
                       required
                       value={createProjectId}
                       onChange={(e) => setCreateProjectId(e.target.value)}
-                      className="text-xs focus:border-blue-500 h-9 w-full rounded-lg border border-subtle bg-surface-1 px-2.5 text-primary focus:outline-none"
+                      className="text-xs h-9 w-full rounded-lg border border-subtle bg-surface-1 px-2.5 text-primary focus:border-accent-strong focus:outline-none"
                     >
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -411,7 +413,7 @@ export function TicketPickerModal({
                         id="board-ticket-state"
                         value={createStateId}
                         onChange={(e) => setCreateStateId(e.target.value)}
-                        className="text-xs focus:border-blue-500 h-9 w-full rounded-lg border border-subtle bg-surface-1 px-2 text-primary focus:outline-none"
+                        className="text-xs h-9 w-full rounded-lg border border-subtle bg-surface-1 px-2 text-primary focus:border-accent-strong focus:outline-none"
                       >
                         {(activeCreateProject?.states ?? []).map((st) => (
                           <option key={st.id} value={st.id}>
@@ -428,7 +430,7 @@ export function TicketPickerModal({
                         id="board-ticket-priority"
                         value={createPriority}
                         onChange={(e) => setCreatePriority(e.target.value)}
-                        className="text-xs focus:border-blue-500 h-9 w-full rounded-lg border border-subtle bg-surface-1 px-2 text-primary focus:outline-none"
+                        className="text-xs h-9 w-full rounded-lg border border-subtle bg-surface-1 px-2 text-primary focus:border-accent-strong focus:outline-none"
                       >
                         <option value="urgent">Urgent</option>
                         <option value="high">High</option>
@@ -451,7 +453,7 @@ export function TicketPickerModal({
                     value={createTitle}
                     onChange={(e) => setCreateTitle(e.target.value)}
                     placeholder="e.g. Implement OAuth token rotation for API gateway"
-                    className="text-sm focus:border-blue-500 h-9 w-full rounded-lg border border-subtle bg-surface-1 px-3 text-primary focus:outline-none"
+                    className="text-sm h-9 w-full rounded-lg border border-subtle bg-surface-1 px-3 text-primary focus:border-accent-strong focus:outline-none"
                   />
                 </div>
 
@@ -465,7 +467,7 @@ export function TicketPickerModal({
                     value={createDescription}
                     onChange={(e) => setCreateDescription(e.target.value)}
                     placeholder="Add context, acceptance criteria, or notes from the board..."
-                    className="text-xs focus:border-blue-500 w-full rounded-lg border border-subtle bg-surface-1 p-3 text-primary focus:outline-none"
+                    className="text-xs w-full rounded-lg border border-subtle bg-surface-1 p-3 text-primary focus:border-accent-strong focus:outline-none"
                   />
                 </div>
 
@@ -480,7 +482,7 @@ export function TicketPickerModal({
                   <button
                     type="submit"
                     disabled={isCreating || !createTitle.trim()}
-                    className="bg-blue-600 text-xs hover:bg-blue-700 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 font-medium text-white disabled:opacity-50"
+                    className="text-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-4 py-2 font-medium text-on-color hover:bg-accent-primary-hover disabled:opacity-50"
                   >
                     {isCreating && <Loader2 className="size-3.5 animate-spin" />}
                     {convertingNodeLabel ? "Create & Replace Note" : "Create & Place on Board"}

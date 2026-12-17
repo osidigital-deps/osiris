@@ -169,9 +169,9 @@ export function LeftToolDock({
               className={cn(
                 "relative flex size-10 items-center justify-center rounded-xl transition-all",
                 isActive
-                  ? "bg-blue-600 shadow-xs text-white"
+                  ? "shadow-xs bg-accent-primary text-on-color"
                   : tool.id === "ticket"
-                    ? "text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                    ? "text-accent-primary hover:bg-accent-subtle"
                     : "text-secondary hover:bg-surface-2 hover:text-primary"
               )}
             >
@@ -203,7 +203,7 @@ export function LeftToolDock({
                   }}
                   className={cn(
                     "shadow-xs size-8 rounded-md border border-black/10 transition-transform hover:scale-110",
-                    activeStickyColor === c.fill && "ring-blue-500 ring-2 ring-offset-1"
+                    activeStickyColor === c.fill && "ring-2 ring-accent-strong ring-offset-1"
                   )}
                   style={{ backgroundColor: c.fill }}
                 />
@@ -233,7 +233,7 @@ export function LeftToolDock({
                       className={cn(
                         "flex size-11 items-center justify-center rounded-lg border transition-colors",
                         activeShapeKind === s.kind
-                          ? "border-blue-500 bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400"
+                          ? "border-accent-strong bg-accent-subtle text-accent-primary"
                           : "border-transparent text-secondary hover:bg-surface-2 hover:text-primary"
                       )}
                     >
@@ -260,7 +260,7 @@ export function LeftToolDock({
                 className={cn(
                   "flex flex-col items-center gap-0.5 rounded-lg border py-1.5 text-[10px] font-medium",
                   activeTool === "draw" && activePenStyle === "pen"
-                    ? "border-blue-500 bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400"
+                    ? "border-accent-strong bg-accent-subtle text-accent-primary"
                     : "border-subtle text-secondary hover:bg-surface-2"
                 )}
               >
@@ -277,7 +277,7 @@ export function LeftToolDock({
                 className={cn(
                   "flex flex-col items-center gap-0.5 rounded-lg border py-1.5 text-[10px] font-medium",
                   activeTool === "draw" && activePenStyle === "highlighter"
-                    ? "border-blue-500 bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400"
+                    ? "border-accent-strong bg-accent-subtle text-accent-primary"
                     : "border-subtle text-secondary hover:bg-surface-2"
                 )}
               >
@@ -293,7 +293,7 @@ export function LeftToolDock({
                 className={cn(
                   "flex flex-col items-center gap-0.5 rounded-lg border py-1.5 text-[10px] font-medium",
                   activeTool === "eraser"
-                    ? "border-blue-500 bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400"
+                    ? "border-accent-strong bg-accent-subtle text-accent-primary"
                     : "border-subtle text-secondary hover:bg-surface-2"
                 )}
               >
@@ -314,7 +314,7 @@ export function LeftToolDock({
                   }}
                   className={cn(
                     "size-7 rounded-full border border-black/10 transition-transform hover:scale-110",
-                    activePenColor === color && "ring-blue-500 ring-2 ring-offset-1"
+                    activePenColor === color && "ring-2 ring-accent-strong ring-offset-1"
                   )}
                   style={{ backgroundColor: color }}
                 />
@@ -334,7 +334,7 @@ export function LeftToolDock({
                   className={cn(
                     "flex h-8 flex-1 items-center justify-center rounded-lg border",
                     activePenWidth === w
-                      ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40"
+                      ? "border-accent-strong bg-accent-subtle text-accent-primary"
                       : "border-subtle hover:bg-surface-2"
                   )}
                 >
@@ -352,7 +352,7 @@ export function LeftToolDock({
                 type="checkbox"
                 checked={stylusAutoDraw}
                 onChange={onToggleStylusAutoDraw}
-                className="accent-blue-600 size-3.5"
+                className="accent-accent-primary size-3.5"
               />
             </label>
           </div>
@@ -429,7 +429,7 @@ export function SelectionFormattingBar({
               onClick={() => onUpdateEdge(selectedEdge.id, { color })}
               className={cn(
                 "size-5 rounded-full border border-black/10 transition-transform hover:scale-110",
-                selectedEdge.color === color && "ring-blue-500 ring-2 ring-offset-1"
+                selectedEdge.color === color && "ring-2 ring-accent-strong ring-offset-1"
               )}
               style={{ backgroundColor: color }}
             />
@@ -446,7 +446,7 @@ export function SelectionFormattingBar({
             onClick={() => onUpdateEdge(selectedEdge.id, { curve })}
             className={cn(
               "rounded-md px-2 py-1 text-[11px] font-medium capitalize",
-              selectedEdge.curve === curve ? "bg-blue-600 text-white" : "text-secondary hover:bg-surface-2"
+              selectedEdge.curve === curve ? "bg-accent-primary text-on-color" : "text-secondary hover:bg-surface-2"
             )}
           >
             {curve}
@@ -478,7 +478,7 @@ export function SelectionFormattingBar({
           onClick={() => onUpdateEdge(selectedEdge.id, { endArrow: !selectedEdge.endArrow })}
           className={cn(
             "rounded-md p-1.5",
-            selectedEdge.endArrow ? "bg-blue-50 text-blue-600 dark:bg-blue-950/50" : "text-secondary hover:bg-surface-2"
+            selectedEdge.endArrow ? "bg-accent-subtle text-accent-primary" : "text-secondary hover:bg-surface-2"
           )}
         >
           <ArrowRight className="size-3.5" />
@@ -520,7 +520,7 @@ export function SelectionFormattingBar({
           <button
             type="button"
             onClick={() => onConvertToTicket(primary)}
-            className="bg-blue-600 text-xs hover:bg-blue-700 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-medium text-white transition-colors"
+            className="text-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-2.5 py-1 font-medium text-on-color transition-colors hover:bg-accent-primary-hover"
           >
             <Ticket className="size-3.5" />
             Convert to Ticket
@@ -555,7 +555,7 @@ export function SelectionFormattingBar({
                   }}
                   className={cn(
                     "size-7 rounded-full border border-black/15 transition-transform hover:scale-110",
-                    primary.fill === color && "ring-blue-500 ring-2 ring-offset-1"
+                    primary.fill === color && "ring-2 ring-accent-strong ring-offset-1"
                   )}
                   style={{ backgroundColor: color === "transparent" ? "#FFFFFF" : color }}
                 />
@@ -607,7 +607,9 @@ export function SelectionFormattingBar({
                       }}
                       className={cn(
                         "flex-1 rounded py-1 text-[10px] font-medium capitalize",
-                        primary.strokeStyle === style ? "bg-blue-600 text-white" : "bg-surface-2 text-secondary"
+                        primary.strokeStyle === style
+                          ? "bg-accent-primary text-on-color"
+                          : "bg-surface-2 text-secondary"
                       )}
                     >
                       {style}
@@ -643,7 +645,7 @@ export function SelectionFormattingBar({
             className={cn(
               "rounded-md p-1.5",
               primary.fontWeight === "bold"
-                ? "bg-blue-50 text-blue-600 dark:bg-blue-950/50"
+                ? "bg-accent-subtle text-accent-primary"
                 : "text-secondary hover:bg-surface-2"
             )}
           >
@@ -700,7 +702,7 @@ export function SelectionFormattingBar({
         onClick={() => onUpdateNodes({ locked: !isLocked })}
         className={cn(
           "rounded-md p-1.5",
-          isLocked ? "bg-amber-50 text-amber-600 dark:bg-amber-950/50" : "text-secondary hover:bg-surface-2"
+          isLocked ? "bg-warning-subtle text-warning-primary" : "text-secondary hover:bg-surface-2"
         )}
       >
         {isLocked ? <Unlock className="size-3.5" /> : <Lock className="size-3.5" />}

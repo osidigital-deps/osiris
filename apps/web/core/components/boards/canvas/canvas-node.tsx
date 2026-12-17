@@ -38,7 +38,7 @@ function PriorityIcon({ priority }: { priority: string }) {
   if (priority === "high") return <ArrowUp className="size-3.5" style={{ color: style.color }} />;
   if (priority === "low") return <ArrowDown className="size-3.5" style={{ color: style.color }} />;
   if (priority === "medium") return <Flag className="size-3" style={{ color: style.color }} />;
-  return <Minus className="text-slate-400 size-3" />;
+  return <Minus className="size-3 text-tertiary" />;
 }
 
 interface CanvasNodeProps {
@@ -117,7 +117,7 @@ export function CanvasNode({
         <>
           {/* Miro-style floating title tab above the frame */}
           <div
-            className="text-xs text-slate-600 dark:text-slate-300 absolute -top-7 left-0 flex items-center gap-1.5 rounded-t-md px-1 py-0.5 font-semibold select-none"
+            className="text-xs absolute -top-7 left-0 flex items-center gap-1.5 rounded-t-md px-1 py-0.5 font-semibold text-secondary select-none"
             onDoubleClick={(e) => {
               e.stopPropagation();
               if (!node.locked) onStartEdit(node.id);
@@ -133,7 +133,7 @@ export function CanvasNode({
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === "Escape") onEndEdit();
                 }}
-                className="border-blue-500 text-xs text-slate-800 shadow-xs h-6 rounded border bg-white px-2 font-semibold focus:outline-none"
+                className="text-xs shadow-xs h-6 rounded border border-accent-strong bg-white px-2 font-semibold text-[#1E293B] focus:outline-none"
               />
             ) : (
               <span>{node.title || "Frame"}</span>
@@ -178,7 +178,7 @@ export function CanvasNode({
                 if (e.key === "Escape") onEndEdit();
               }}
               placeholder="Write a note..."
-              className="text-slate-900 placeholder:text-slate-600/50 h-full w-full resize-none bg-transparent focus:outline-none"
+              className="h-full w-full resize-none bg-transparent text-[#0F172A] placeholder:text-[#475569]/60 focus:outline-none"
               style={{
                 fontSize: node.fontSize ?? 14,
                 fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
@@ -188,7 +188,7 @@ export function CanvasNode({
             />
           ) : (
             <div
-              className="text-slate-900 h-full w-full overflow-hidden break-words whitespace-pre-wrap select-none"
+              className="h-full w-full overflow-hidden break-words whitespace-pre-wrap text-[#0F172A] select-none"
               style={{
                 fontSize: node.fontSize ?? 14,
                 fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
@@ -196,7 +196,7 @@ export function CanvasNode({
                 lineHeight: 1.45,
               }}
             >
-              {node.text || <span className="text-slate-600/50">Double-click to type...</span>}
+              {node.text || <span className="text-[#475569]/60">Double-click to type...</span>}
             </div>
           )}
         </div>
@@ -226,7 +226,7 @@ export function CanvasNode({
                 onKeyDown={(e) => {
                   if (e.key === "Escape") onEndEdit();
                 }}
-                className="text-slate-900 max-h-full w-full resize-none bg-transparent text-center focus:outline-none"
+                className="max-h-full w-full resize-none bg-transparent text-center text-[#0F172A] focus:outline-none"
                 style={{
                   fontSize: node.fontSize ?? 14,
                   fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
@@ -235,7 +235,7 @@ export function CanvasNode({
               />
             ) : (
               <div
-                className="text-slate-900 w-full overflow-hidden break-words whitespace-pre-wrap select-none"
+                className="w-full overflow-hidden break-words whitespace-pre-wrap text-[#0F172A] select-none"
                 style={{
                   fontSize: node.fontSize ?? 14,
                   fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
@@ -333,15 +333,15 @@ export function CanvasNode({
     const states = projectStates ?? [];
 
     return (
-      <div className="border-slate-200/90 dark:border-slate-700 dark:bg-slate-900 flex h-full w-full flex-col justify-between rounded-xl border bg-white p-3.5 shadow-[0_8px_24px_rgba(15,23,42,0.08),0_1px_3px_rgba(15,23,42,0.06)]">
+      <div className="flex h-full w-full flex-col justify-between rounded-xl border border-subtle bg-surface-1 bg-white p-3.5 shadow-[0_8px_24px_rgba(15,23,42,0.08),0_1px_3px_rgba(15,23,42,0.06)]">
         {/* Top breadcrumb & open link */}
         <div>
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <div className="text-slate-500 dark:text-slate-400 flex min-w-0 items-center gap-1.5 text-[11px] font-medium">
-              <Ticket className="text-blue-600 dark:text-blue-400 size-3.5 flex-shrink-0" />
+            <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-secondary">
+              <Ticket className="size-3.5 flex-shrink-0 text-accent-primary" />
               <span className="truncate">{projectName}</span>
-              <span className="text-slate-300 dark:text-slate-600">/</span>
-              <span className="text-slate-700 dark:text-slate-200 flex-shrink-0 font-semibold">{identifier}</span>
+              <span className="text-tertiary">/</span>
+              <span className="flex-shrink-0 font-semibold text-primary">{identifier}</span>
             </div>
             <a
               href={`/${workspaceSlug}/projects/${projectId}/issues/${node.issueId}`}
@@ -349,16 +349,14 @@ export function CanvasNode({
               rel="noreferrer"
               title="Open work item in Plane"
               onMouseDown={(e) => e.stopPropagation()}
-              className="text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 flex-shrink-0 rounded p-1 transition-colors"
+              className="flex-shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-surface-2 hover:text-accent-primary"
             >
               <ExternalLink className="size-3.5" />
             </a>
           </div>
 
           {/* Ticket title */}
-          <h4 className="text-slate-900 dark:text-slate-100 line-clamp-2 text-[14px] leading-snug font-semibold select-none">
-            {title}
-          </h4>
+          <h4 className="line-clamp-2 text-[14px] leading-snug font-semibold text-primary select-none">{title}</h4>
         </div>
 
         {/* Bottom metadata bar: live state pill, priority, date, assignees */}
@@ -391,7 +389,7 @@ export function CanvasNode({
                 <div
                   role="menu"
                   onMouseDown={(e) => e.stopPropagation()}
-                  className="border-slate-200 shadow-xl dark:border-slate-700 dark:bg-slate-800 absolute bottom-7 left-0 z-50 w-44 rounded-lg border bg-white py-1"
+                  className="shadow-xl absolute bottom-7 left-0 z-50 w-44 rounded-lg border border-subtle bg-surface-1 py-1"
                 >
                   {states.map((st) => (
                     <button
@@ -401,7 +399,7 @@ export function CanvasNode({
                         setStateDropdownOpen(false);
                         void onQuickUpdateIssue(node.issueId, { state_id: st.id });
                       }}
-                      className="text-xs text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700 flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+                      className="text-xs flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-primary hover:bg-surface-2"
                     >
                       <span className="size-2.5 rounded-full" style={{ backgroundColor: st.color }} />
                       <span className="truncate">{st.name}</span>
@@ -413,7 +411,7 @@ export function CanvasNode({
 
             {/* Priority */}
             <span
-              className="text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 text-[11px] font-medium"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-secondary"
               title={`Priority: ${priorityMeta.label}`}
             >
               <PriorityIcon priority={priority} />
@@ -423,7 +421,7 @@ export function CanvasNode({
 
           <div className="flex items-center gap-1.5">
             {issue?.target_date && (
-              <span className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-secondary">
                 <Calendar className="size-2.5" />
                 {issue.target_date}
               </span>
@@ -434,7 +432,7 @@ export function CanvasNode({
                   <span
                     key={assignee.id}
                     title={assignee.display_name}
-                    className="bg-indigo-600 dark:border-slate-900 flex size-5 items-center justify-center rounded-full border border-white text-[9px] font-bold text-white"
+                    className="border-surface-1 flex size-5 items-center justify-center rounded-full border border-white bg-accent-primary text-[9px] font-bold text-white"
                   >
                     {(assignee.display_name || "?").slice(0, 1).toUpperCase()}
                   </span>
@@ -475,14 +473,14 @@ export function CanvasNode({
         <div
           className={cn(
             "pointer-events-none absolute -inset-[2px] rounded-[inherit] border-2",
-            node.locked ? "border-amber-500/80 border-dashed" : "border-blue-500"
+            node.locked ? "border-dashed border-warning-strong" : "border-accent-strong"
           )}
         />
       )}
 
       {/* Lock badge */}
       {node.locked && isSelected && (
-        <div className="bg-amber-500 shadow pointer-events-none absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-full text-white">
+        <div className="shadow pointer-events-none absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-full bg-warning-primary text-white">
           <Lock className="size-3" />
         </div>
       )}
@@ -500,7 +498,7 @@ export function CanvasNode({
               }}
               style={{ cursor }}
               className={cn(
-                "border-blue-500 shadow-xs absolute z-30 size-3 rounded-full border-2 bg-white transition-transform hover:scale-125",
+                "shadow-xs absolute z-30 size-3 rounded-full border-2 border-accent-strong bg-white transition-transform hover:scale-125",
                 className
               )}
             />
@@ -521,7 +519,7 @@ export function CanvasNode({
                 onAnchorPointerDown(e, node, side);
               }}
               className={cn(
-                "bg-blue-500 shadow-sm absolute z-40 size-3.5 rounded-full border-2 border-white transition-all hover:scale-125",
+                "shadow-sm absolute z-40 size-3.5 rounded-full border-2 border-white bg-accent-primary transition-all hover:scale-125",
                 isConnectorMode ? "opacity-100" : "opacity-0 group-hover/node:opacity-100",
                 className
               )}

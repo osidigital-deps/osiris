@@ -182,7 +182,7 @@ export function CanvasEdges({
                           setEditingEdgeId(null);
                         }
                       }}
-                      className="border-blue-500 text-slate-800 shadow-sm h-6 w-28 rounded-full border bg-white px-2 text-center text-[11px] font-medium focus:outline-none"
+                      className="shadow-sm h-6 w-28 rounded-full border border-accent-strong bg-white px-2 text-center text-[11px] font-medium text-[#1E293B] focus:outline-none"
                     />
                   ) : (
                     <span
@@ -190,7 +190,7 @@ export function CanvasEdges({
                         e.stopPropagation();
                         setEditingEdgeId(edge.id);
                       }}
-                      className="border-slate-200 text-slate-700 shadow-xs rounded-full border bg-white/95 px-2 py-0.5 text-[11px] font-medium"
+                      className="shadow-xs rounded-full border border-subtle bg-white/95 px-2 py-0.5 text-[11px] font-medium text-[#334155]"
                     >
                       {edge.label}
                     </span>

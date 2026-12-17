@@ -4,6 +4,7 @@
  * See the LICENSE file for details.
  */
 
+import { useRef } from "react";
 import type { IBoardViewport, TBoardNode } from "../types";
 import { getNodesBounds } from "./canvas-utils";
 
@@ -18,6 +19,8 @@ const MAP_W = 196;
 const MAP_H = 128;
 
 export function CanvasMinimap({ nodes, viewport, containerSize, onNavigate }: CanvasMinimapProps) {
+  const draggingRef = useRef(false);
+
   const viewLeft = -viewport.x / viewport.zoom;
   const viewTop = -viewport.y / viewport.zoom;
   const viewW = (containerSize.width || 1200) / viewport.zoom;
@@ -38,7 +41,7 @@ export function CanvasMinimap({ nodes, viewport, containerSize, onNavigate }: Ca
   const toMapX = (wx: number) => offsetX + (wx - minX) * scale;
   const toMapY = (wy: number) => offsetY + (wy - minY) * scale;
 
-  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const panToPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -54,13 +57,25 @@ export function CanvasMinimap({ nodes, viewport, containerSize, onNavigate }: Ca
   return (
     <div
       role="presentation"
-      onMouseDown={(e) => {
+      onPointerDown={(e) => {
         e.stopPropagation();
-        handleClick(e);
+        draggingRef.current = true;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        panToPointer(e);
       }}
-      className="shadow-lg pointer-events-auto relative overflow-hidden rounded-xl border border-subtle bg-surface-1/95 backdrop-blur-sm"
+      onPointerMove={(e) => {
+        if (!draggingRef.current) return;
+        e.stopPropagation();
+        panToPointer(e);
+      }}
+      onPointerUp={(e) => {
+        if (!draggingRef.current) return;
+        draggingRef.current = false;
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+      }}
+      className="shadow-lg pointer-events-auto relative cursor-pointer overflow-hidden rounded-xl border border-subtle bg-surface-1/95 backdrop-blur-sm"
       style={{ width: MAP_W, height: MAP_H }}
-      title="Click anywhere on minimap to pan"
+      title="Click or drag inside minimap to pan"
     >
       <svg width={MAP_W} height={MAP_H} className="block">
         {nodes.map((node) => {
@@ -98,7 +113,7 @@ export function CanvasMinimap({ nodes, viewport, containerSize, onNavigate }: Ca
           height={Math.max(8, viewH * scale)}
           rx={2}
           fill="#3B82F6"
-          fillOpacity={0.12}
+          fillOpacity={0.14}
           stroke="#3B82F6"
           strokeWidth={1.5}
         />
