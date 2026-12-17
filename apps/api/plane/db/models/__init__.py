@@ -103,3 +103,4 @@ from .sticky import Sticky
 from .description import Description, DescriptionVersion
 
 from .leave import Holiday, MemberLeave
+from .board import Board

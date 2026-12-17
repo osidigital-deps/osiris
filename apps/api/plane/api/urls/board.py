@@ -1,0 +1,59 @@
+# Copyright (c) 2023-present Plane Software, Inc. and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# See the LICENSE file for details.
+
+from django.urls import path
+
+from plane.api.views.board import (
+    BoardDetailAPIEndpoint,
+    BoardDuplicateAPIEndpoint,
+    BoardElementsAPIEndpoint,
+    BoardIssueQuickCreateAPIEndpoint,
+    BoardIssueQuickUpdateAPIEndpoint,
+    BoardIssueSearchAPIEndpoint,
+    BoardListCreateAPIEndpoint,
+    BoardTicketsAPIEndpoint,
+)
+
+urlpatterns = [
+    path(
+        "workspaces/<str:slug>/boards/",
+        BoardListCreateAPIEndpoint.as_view(),
+        name="api-workspace-boards",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/issues/search/",
+        BoardIssueSearchAPIEndpoint.as_view(),
+        name="api-workspace-board-issue-search",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/issues/quick-create/",
+        BoardIssueQuickCreateAPIEndpoint.as_view(),
+        name="api-workspace-board-issue-quick-create",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/issues/<uuid:issue_id>/",
+        BoardIssueQuickUpdateAPIEndpoint.as_view(),
+        name="api-workspace-board-issue-quick-update",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/",
+        BoardDetailAPIEndpoint.as_view(),
+        name="api-workspace-board-detail",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/duplicate/",
+        BoardDuplicateAPIEndpoint.as_view(),
+        name="api-workspace-board-duplicate",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/elements/",
+        BoardElementsAPIEndpoint.as_view(),
+        name="api-workspace-board-elements",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/tickets/",
+        BoardTicketsAPIEndpoint.as_view(),
+        name="api-workspace-board-tickets",
+    ),
+]

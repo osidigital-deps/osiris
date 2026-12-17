@@ -158,3 +158,59 @@ class ForkApi(BaseResource):
 
     def delete_custom_property(self, workspace_slug: str, project_id: str, property_id: str) -> None:
         self._delete(f"{workspace_slug}/projects/{project_id}/custom-properties/{property_id}")
+
+    # ---- infinite canvas boards (Miro-style whiteboards) -------------------------------------------------------
+    def list_boards(
+        self,
+        workspace_slug: str,
+        project_id: str = "",
+        search: str = "",
+        starred: bool = False,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if project_id:
+            params["project_id"] = project_id
+        if search:
+            params["search"] = search
+        if starred:
+            params["starred"] = "true"
+        return self._get(f"{workspace_slug}/boards", params=params or None)
+
+    def get_board(self, workspace_slug: str, board_id: str) -> dict[str, Any]:
+        return self._get(f"{workspace_slug}/boards/{board_id}")
+
+    def create_board(self, workspace_slug: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/boards", data)
+
+    def update_board(self, workspace_slug: str, board_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._patch(f"{workspace_slug}/boards/{board_id}", data)
+
+    def duplicate_board(self, workspace_slug: str, board_id: str) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/boards/{board_id}/duplicate", {})
+
+    def delete_board(self, workspace_slug: str, board_id: str) -> None:
+        self._delete(f"{workspace_slug}/boards/{board_id}")
+
+    def manage_board_elements(self, workspace_slug: str, board_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/boards/{board_id}/elements", data)
+
+    def add_board_tickets(self, workspace_slug: str, board_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/boards/{board_id}/tickets", data)
+
+    def search_board_issues(
+        self,
+        workspace_slug: str,
+        query: str = "",
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if query:
+            params["q"] = query
+        if project_id:
+            params["project_id"] = project_id
+        return self._get(f"{workspace_slug}/boards/issues/search", params=params or None)
+
+    def quick_update_board_issue(
+        self, workspace_slug: str, issue_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._patch(f"{workspace_slug}/boards/issues/{issue_id}", data)

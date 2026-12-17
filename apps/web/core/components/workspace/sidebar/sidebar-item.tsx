@@ -55,6 +55,7 @@ export const SidebarItemBase = observer(function SidebarItemBase({
     "stickies",
     "drafts",
     // fork: workspace-wide pages, always shown
+    "boards",
     "workload",
     "timesheets",
     "utilisation",

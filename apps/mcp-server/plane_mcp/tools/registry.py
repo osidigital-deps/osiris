@@ -17,6 +17,7 @@ from __future__ import annotations
 from types import ModuleType
 
 from plane_mcp.tools import (
+    board,
     collection,
     custom_property,
     customer,
@@ -86,6 +87,7 @@ RESOURCES: tuple[ModuleType, ...] = (
     template,
     collection,
     custom_property,
+    board,
 )
 
 

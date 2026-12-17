@@ -46,6 +46,14 @@ from plane.app.views import (
     LeaveEndpoint,
     HolidayDetailEndpoint,
     HolidayEndpoint,
+    BoardDetailEndpoint,
+    BoardDuplicateEndpoint,
+    BoardElementsEndpoint,
+    BoardIssueQuickCreateEndpoint,
+    BoardIssueQuickUpdateEndpoint,
+    BoardIssueSearchEndpoint,
+    BoardListCreateEndpoint,
+    BoardTicketsEndpoint,
     TimesheetReportEndpoint,
     TimesheetSummaryEndpoint,
     TimesheetReviewEndpoint,
@@ -345,5 +353,38 @@ urlpatterns = [
         "workspaces/<str:slug>/oql/validate/",
         OqlValidateEndpoint.as_view(),
         name="workspace-oql-validate",
+    ),
+    # fork: infinite canvas boards (Miro-style whiteboards with linked Plane work items)
+    path("workspaces/<str:slug>/boards/", BoardListCreateEndpoint.as_view(), name="workspace-boards"),
+    path(
+        "workspaces/<str:slug>/boards/issues/search/",
+        BoardIssueSearchEndpoint.as_view(),
+        name="workspace-board-issue-search",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/issues/quick-create/",
+        BoardIssueQuickCreateEndpoint.as_view(),
+        name="workspace-board-issue-quick-create",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/issues/<uuid:issue_id>/",
+        BoardIssueQuickUpdateEndpoint.as_view(),
+        name="workspace-board-issue-quick-update",
+    ),
+    path("workspaces/<str:slug>/boards/<uuid:pk>/", BoardDetailEndpoint.as_view(), name="workspace-board-detail"),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/duplicate/",
+        BoardDuplicateEndpoint.as_view(),
+        name="workspace-board-duplicate",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/elements/",
+        BoardElementsEndpoint.as_view(),
+        name="workspace-board-elements",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/tickets/",
+        BoardTicketsEndpoint.as_view(),
+        name="workspace-board-tickets",
     ),
 ]

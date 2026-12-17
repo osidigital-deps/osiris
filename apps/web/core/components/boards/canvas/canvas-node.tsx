@@ -1,0 +1,534 @@
+/**
+ * Copyright (c) 2023-present Plane Software, Inc. and contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * See the LICENSE file for details.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Calendar,
+  ChevronDown,
+  ExternalLink,
+  Flag,
+  Lock,
+  Minus,
+  Ticket,
+} from "lucide-react";
+import { cn } from "@plane/utils";
+import type { IBoardLinkedIssue, IBoardProjectStateOption, TAnchorSide, TBoardNode } from "../types";
+import { buildFreehandPath, buildVariableWidthStrokePath } from "./canvas-utils";
+import { ShapeSvg } from "./shape-renderer";
+
+export type TResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+const PRIORITY_STYLES: Record<string, { label: string; color: string }> = {
+  urgent: { label: "Urgent", color: "#EF4444" },
+  high: { label: "High", color: "#F97316" },
+  medium: { label: "Medium", color: "#EAB308" },
+  low: { label: "Low", color: "#3B82F6" },
+  none: { label: "No priority", color: "#94A3B8" },
+};
+
+function PriorityIcon({ priority }: { priority: string }) {
+  const style = PRIORITY_STYLES[priority] ?? PRIORITY_STYLES.none;
+  if (priority === "urgent") return <AlertCircle className="size-3.5" style={{ color: style.color }} />;
+  if (priority === "high") return <ArrowUp className="size-3.5" style={{ color: style.color }} />;
+  if (priority === "low") return <ArrowDown className="size-3.5" style={{ color: style.color }} />;
+  if (priority === "medium") return <Flag className="size-3" style={{ color: style.color }} />;
+  return <Minus className="text-slate-400 size-3" />;
+}
+
+interface CanvasNodeProps {
+  node: TBoardNode;
+  workspaceSlug: string;
+  isSelected: boolean;
+  isSingleSelected: boolean;
+  isEditing: boolean;
+  isConnectorMode: boolean;
+  linkedIssue?: IBoardLinkedIssue;
+  projectStates?: IBoardProjectStateOption[];
+  onPointerDown: (e: React.PointerEvent, node: TBoardNode) => void;
+  onStartEdit: (nodeId: string) => void;
+  onEndEdit: () => void;
+  onChangeText: (nodeId: string, text: string) => void;
+  onResizePointerDown: (e: React.PointerEvent, node: TBoardNode, handle: TResizeHandle) => void;
+  onAnchorPointerDown: (e: React.PointerEvent, node: TBoardNode, side: TAnchorSide) => void;
+  onQuickUpdateIssue: (issueId: string, patch: { state_id?: string; priority?: string }) => Promise<void>;
+}
+
+const RESIZE_HANDLES: { handle: TResizeHandle; className: string; cursor: string }[] = [
+  { handle: "nw", className: "-left-1.5 -top-1.5", cursor: "nwse-resize" },
+  { handle: "n", className: "left-1/2 -top-1.5 -translate-x-1/2", cursor: "ns-resize" },
+  { handle: "ne", className: "-right-1.5 -top-1.5", cursor: "nesw-resize" },
+  { handle: "e", className: "-right-1.5 top-1/2 -translate-y-1/2", cursor: "ew-resize" },
+  { handle: "se", className: "-bottom-1.5 -right-1.5", cursor: "nwse-resize" },
+  { handle: "s", className: "bottom-[-6px] left-1/2 -translate-x-1/2", cursor: "ns-resize" },
+  { handle: "sw", className: "-bottom-1.5 -left-1.5", cursor: "nesw-resize" },
+  { handle: "w", className: "-left-1.5 top-1/2 -translate-y-1/2", cursor: "ew-resize" },
+];
+
+const ANCHOR_SIDES: { side: TAnchorSide; className: string }[] = [
+  { side: "top", className: "left-1/2 -top-2.5 -translate-x-1/2" },
+  { side: "right", className: "-right-2.5 top-1/2 -translate-y-1/2" },
+  { side: "bottom", className: "-bottom-2.5 left-1/2 -translate-x-1/2" },
+  { side: "left", className: "-left-2.5 top-1/2 -translate-y-1/2" },
+];
+
+export function CanvasNode({
+  node,
+  workspaceSlug,
+  isSelected,
+  isSingleSelected,
+  isEditing,
+  isConnectorMode,
+  linkedIssue,
+  projectStates,
+  onPointerDown,
+  onStartEdit,
+  onEndEdit,
+  onChangeText,
+  onResizePointerDown,
+  onAnchorPointerDown,
+  onQuickUpdateIssue,
+}: CanvasNodeProps) {
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const [stateDropdownOpen, setStateDropdownOpen] = useState(false);
+
+  useEffect(() => {
+    if (isEditing && textRef.current) {
+      textRef.current.focus();
+      textRef.current.select();
+    }
+  }, [isEditing]);
+
+  useEffect(() => {
+    if (!isSelected) setStateDropdownOpen(false);
+  }, [isSelected]);
+
+  const zIndex = node.type === "frame" ? Math.min(0, node.zIndex ?? 0) : (node.zIndex ?? 2);
+  const showAnchors = (isSelected || isConnectorMode) && node.type !== "draw";
+
+  const renderContent = () => {
+    if (node.type === "frame") {
+      return (
+        <>
+          {/* Miro-style floating title tab above the frame */}
+          <div
+            className="text-xs text-slate-600 dark:text-slate-300 absolute -top-7 left-0 flex items-center gap-1.5 rounded-t-md px-1 py-0.5 font-semibold select-none"
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              if (!node.locked) onStartEdit(node.id);
+            }}
+          >
+            {isEditing ? (
+              <input
+                type="text"
+                value={node.title}
+                onMouseDown={(e) => e.stopPropagation()}
+                onChange={(e) => onChangeText(node.id, e.target.value)}
+                onBlur={onEndEdit}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "Escape") onEndEdit();
+                }}
+                className="border-blue-500 text-xs text-slate-800 shadow-xs h-6 rounded border bg-white px-2 font-semibold focus:outline-none"
+              />
+            ) : (
+              <span>{node.title || "Frame"}</span>
+            )}
+          </div>
+          <div
+            className="h-full w-full rounded-xl border-[1.5px] transition-shadow"
+            style={{
+              backgroundColor: node.fill || "rgba(255,255,255,0.75)",
+              borderColor: isSelected ? "#3B82F6" : node.stroke || "#CBD5E1",
+              opacity: node.opacity ?? 1,
+            }}
+          />
+        </>
+      );
+    }
+
+    if (node.type === "sticky") {
+      return (
+        <div
+          className="relative flex h-full w-full flex-col rounded-md p-3.5 shadow-[0_6px_18px_rgba(15,23,42,0.12),0_1px_3px_rgba(15,23,42,0.08)]"
+          style={{
+            backgroundColor: node.fill || "#FEF08A",
+            opacity: node.opacity ?? 1,
+          }}
+        >
+          {/* Subtle bottom-right sticky note curl highlight */}
+          <div
+            className="pointer-events-none absolute right-0 bottom-0 size-5 rounded-tl-md"
+            style={{
+              background: "linear-gradient(135deg, rgba(0,0,0,0.06) 50%, rgba(255,255,255,0.28) 50%)",
+            }}
+          />
+          {isEditing ? (
+            <textarea
+              ref={textRef}
+              value={node.text}
+              onMouseDown={(e) => e.stopPropagation()}
+              onChange={(e) => onChangeText(node.id, e.target.value)}
+              onBlur={onEndEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") onEndEdit();
+              }}
+              placeholder="Write a note..."
+              className="text-slate-900 placeholder:text-slate-600/50 h-full w-full resize-none bg-transparent focus:outline-none"
+              style={{
+                fontSize: node.fontSize ?? 14,
+                fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
+                textAlign: node.textAlign ?? "left",
+                lineHeight: 1.45,
+              }}
+            />
+          ) : (
+            <div
+              className="text-slate-900 h-full w-full overflow-hidden break-words whitespace-pre-wrap select-none"
+              style={{
+                fontSize: node.fontSize ?? 14,
+                fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
+                textAlign: node.textAlign ?? "left",
+                lineHeight: 1.45,
+              }}
+            >
+              {node.text || <span className="text-slate-600/50">Double-click to type...</span>}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (node.type === "shape") {
+      return (
+        <div className="relative flex h-full w-full items-center justify-center" style={{ opacity: node.opacity ?? 1 }}>
+          <ShapeSvg
+            shapeKind={node.shapeKind}
+            width={node.width}
+            height={node.height}
+            fill={node.fill || "#FFFFFF"}
+            stroke={node.stroke || "#3B82F6"}
+            strokeWidth={node.strokeWidth ?? 2}
+            strokeStyle={node.strokeStyle ?? "solid"}
+          />
+          <div className="relative z-10 flex h-full w-full items-center justify-center px-4 py-2">
+            {isEditing ? (
+              <textarea
+                ref={textRef}
+                value={node.text}
+                onMouseDown={(e) => e.stopPropagation()}
+                onChange={(e) => onChangeText(node.id, e.target.value)}
+                onBlur={onEndEdit}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") onEndEdit();
+                }}
+                className="text-slate-900 max-h-full w-full resize-none bg-transparent text-center focus:outline-none"
+                style={{
+                  fontSize: node.fontSize ?? 14,
+                  fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
+                  textAlign: node.textAlign ?? "center",
+                }}
+              />
+            ) : (
+              <div
+                className="text-slate-900 w-full overflow-hidden break-words whitespace-pre-wrap select-none"
+                style={{
+                  fontSize: node.fontSize ?? 14,
+                  fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
+                  textAlign: node.textAlign ?? "center",
+                }}
+              >
+                {node.text}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (node.type === "text") {
+      return (
+        <div className="flex h-full w-full items-start p-1" style={{ opacity: node.opacity ?? 1 }}>
+          {isEditing ? (
+            <textarea
+              ref={textRef}
+              value={node.text}
+              onMouseDown={(e) => e.stopPropagation()}
+              onChange={(e) => onChangeText(node.id, e.target.value)}
+              onBlur={onEndEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") onEndEdit();
+              }}
+              placeholder="Type text..."
+              className="h-full w-full resize-none bg-transparent text-primary focus:outline-none"
+              style={{
+                fontSize: node.fontSize ?? 20,
+                fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
+                textAlign: node.textAlign ?? "left",
+                color: node.textColor || undefined,
+                lineHeight: 1.3,
+              }}
+            />
+          ) : (
+            <div
+              className="h-full w-full break-words whitespace-pre-wrap text-primary select-none"
+              style={{
+                fontSize: node.fontSize ?? 20,
+                fontWeight: node.fontWeight === "bold" ? 700 : node.fontWeight === "semibold" ? 600 : 500,
+                textAlign: node.textAlign ?? "left",
+                color: node.textColor || undefined,
+                lineHeight: 1.3,
+              }}
+            >
+              {node.text || <span className="text-tertiary">Text</span>}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (node.type === "draw") {
+      const isHighlighter = node.penStyle === "highlighter";
+      const variablePath = !isHighlighter ? buildVariableWidthStrokePath(node.points, node.strokeWidth || 3) : null;
+      return (
+        <svg
+          width={Math.max(1, node.width)}
+          height={Math.max(1, node.height)}
+          className="overflow-visible"
+          style={{
+            opacity: isHighlighter ? 0.36 : (node.opacity ?? 1),
+            mixBlendMode: isHighlighter ? "multiply" : undefined,
+          }}
+        >
+          {variablePath ? (
+            <path d={variablePath} fill={node.stroke || "#1E293B"} />
+          ) : (
+            <path
+              d={buildFreehandPath(node.points)}
+              fill="none"
+              stroke={node.stroke || "#1E293B"}
+              strokeWidth={node.strokeWidth || 3}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+        </svg>
+      );
+    }
+
+    // Live Plane Work Item / Ticket Card (inspired by ClickUp + Miro whiteboard cards)
+    const issue = linkedIssue;
+    const identifier = issue?.identifier || node.snapshot?.identifier || "WORK ITEM";
+    const projectName = issue?.project_name || node.snapshot?.project_name || "Plane Project";
+    const title = issue?.name || node.snapshot?.name || "Linked work item";
+    const stateName = issue?.state_name || node.snapshot?.state_name || "Backlog";
+    const stateColor = issue?.state_color || node.snapshot?.state_color || "#64748B";
+    const priority = issue?.priority || node.snapshot?.priority || "none";
+    const priorityMeta = PRIORITY_STYLES[priority] ?? PRIORITY_STYLES.none;
+    const projectId = issue?.project_id || node.projectId;
+    const states = projectStates ?? [];
+
+    return (
+      <div className="border-slate-200/90 dark:border-slate-700 dark:bg-slate-900 flex h-full w-full flex-col justify-between rounded-xl border bg-white p-3.5 shadow-[0_8px_24px_rgba(15,23,42,0.08),0_1px_3px_rgba(15,23,42,0.06)]">
+        {/* Top breadcrumb & open link */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <div className="text-slate-500 dark:text-slate-400 flex min-w-0 items-center gap-1.5 text-[11px] font-medium">
+              <Ticket className="text-blue-600 dark:text-blue-400 size-3.5 flex-shrink-0" />
+              <span className="truncate">{projectName}</span>
+              <span className="text-slate-300 dark:text-slate-600">/</span>
+              <span className="text-slate-700 dark:text-slate-200 flex-shrink-0 font-semibold">{identifier}</span>
+            </div>
+            <a
+              href={`/${workspaceSlug}/projects/${projectId}/issues/${node.issueId}`}
+              target="_blank"
+              rel="noreferrer"
+              title="Open work item in Plane"
+              onMouseDown={(e) => e.stopPropagation()}
+              className="text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 flex-shrink-0 rounded p-1 transition-colors"
+            >
+              <ExternalLink className="size-3.5" />
+            </a>
+          </div>
+
+          {/* Ticket title */}
+          <h4 className="text-slate-900 dark:text-slate-100 line-clamp-2 text-[14px] leading-snug font-semibold select-none">
+            {title}
+          </h4>
+        </div>
+
+        {/* Bottom metadata bar: live state pill, priority, date, assignees */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex items-center gap-2">
+            {/* Clickable live state switcher */}
+            <div className="relative">
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (states.length > 0) setStateDropdownOpen((v) => !v);
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wide uppercase transition-opacity",
+                  states.length > 0 ? "cursor-pointer hover:opacity-85" : "cursor-default"
+                )}
+                style={{
+                  backgroundColor: `${stateColor}22`,
+                  color: stateColor,
+                }}
+              >
+                <span className="size-2 rounded-full" style={{ backgroundColor: stateColor }} />
+                {stateName}
+                {states.length > 0 && <ChevronDown className="size-3 opacity-75" />}
+              </button>
+
+              {stateDropdownOpen && states.length > 0 && (
+                <div
+                  role="menu"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="border-slate-200 shadow-xl dark:border-slate-700 dark:bg-slate-800 absolute bottom-7 left-0 z-50 w-44 rounded-lg border bg-white py-1"
+                >
+                  {states.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        setStateDropdownOpen(false);
+                        void onQuickUpdateIssue(node.issueId, { state_id: st.id });
+                      }}
+                      className="text-xs text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-700 flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+                    >
+                      <span className="size-2.5 rounded-full" style={{ backgroundColor: st.color }} />
+                      <span className="truncate">{st.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Priority */}
+            <span
+              className="text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 text-[11px] font-medium"
+              title={`Priority: ${priorityMeta.label}`}
+            >
+              <PriorityIcon priority={priority} />
+              <span className="capitalize">{priority === "none" ? "No priority" : priority}</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {issue?.target_date && (
+              <span className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium">
+                <Calendar className="size-2.5" />
+                {issue.target_date}
+              </span>
+            )}
+            {issue?.assignees && issue.assignees.length > 0 && (
+              <div className="flex -space-x-1.5">
+                {issue.assignees.slice(0, 3).map((assignee) => (
+                  <span
+                    key={assignee.id}
+                    title={assignee.display_name}
+                    className="bg-indigo-600 dark:border-slate-900 flex size-5 items-center justify-center rounded-full border border-white text-[9px] font-bold text-white"
+                  >
+                    {(assignee.display_name || "?").slice(0, 1).toUpperCase()}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      data-node-id={node.id}
+      style={{
+        position: "absolute",
+        left: node.x,
+        top: node.y,
+        width: node.width,
+        height: node.height,
+        zIndex,
+      }}
+      onPointerDown={(e) => onPointerDown(e, node)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        if (node.locked) return;
+        if (node.type === "sticky" || node.type === "shape" || node.type === "text" || node.type === "frame") {
+          onStartEdit(node.id);
+        }
+      }}
+      className={cn("group/node", node.locked ? "cursor-default" : isEditing ? "cursor-text" : "cursor-move")}
+    >
+      {renderContent()}
+
+      {/* Selection ring */}
+      {isSelected && (
+        <div
+          className={cn(
+            "pointer-events-none absolute -inset-[2px] rounded-[inherit] border-2",
+            node.locked ? "border-amber-500/80 border-dashed" : "border-blue-500"
+          )}
+        />
+      )}
+
+      {/* Lock badge */}
+      {node.locked && isSelected && (
+        <div className="bg-amber-500 shadow pointer-events-none absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-full text-white">
+          <Lock className="size-3" />
+        </div>
+      )}
+
+      {/* Resize handles (only when single-selected and unlocked) */}
+      {isSingleSelected && !node.locked && !isEditing && node.type !== "draw" && (
+        <>
+          {RESIZE_HANDLES.map(({ handle, className, cursor }) => (
+            <div
+              key={handle}
+              role="presentation"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onResizePointerDown(e, node, handle);
+              }}
+              style={{ cursor }}
+              className={cn(
+                "border-blue-500 shadow-xs absolute z-30 size-3 rounded-full border-2 bg-white transition-transform hover:scale-125",
+                className
+              )}
+            />
+          ))}
+        </>
+      )}
+
+      {/* Connector anchor dots (Miro-style drag-to-connect dots on hover or connector mode) */}
+      {showAnchors && !isEditing && (
+        <>
+          {ANCHOR_SIDES.map(({ side, className }) => (
+            <button
+              key={side}
+              type="button"
+              title="Drag to connect arrow"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onAnchorPointerDown(e, node, side);
+              }}
+              className={cn(
+                "bg-blue-500 shadow-sm absolute z-40 size-3.5 rounded-full border-2 border-white transition-all hover:scale-125",
+                isConnectorMode ? "opacity-100" : "opacity-0 group-hover/node:opacity-100",
+                className
+              )}
+            />
+          ))}
+        </>
+      )}
+    </div>
+  );
+}

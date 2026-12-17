@@ -100,6 +100,11 @@ export const coreRoutes: RouteConfigEntry[] = [
           ),
         ]),
 
+        // fork: infinite canvas boards (Miro-style whiteboards)
+        layout("./(all)/[workspaceSlug]/(projects)/boards/layout.tsx", [
+          route(":workspaceSlug/boards", "./(all)/[workspaceSlug]/(projects)/boards/page.tsx"),
+        ]),
+        route(":workspaceSlug/boards/:boardId", "./(all)/[workspaceSlug]/(projects)/boards/[boardId]/page.tsx"),
         // Stickies
         layout("./(all)/[workspaceSlug]/(projects)/workload/layout.tsx", [
           route(":workspaceSlug/workload", "./(all)/[workspaceSlug]/(projects)/workload/page.tsx"),

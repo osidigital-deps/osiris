@@ -17,7 +17,7 @@ import {
   YourWorkIcon,
 } from "@plane/propel/icons";
 import { cn } from "@plane/utils";
-import { Gauge, Grid3x3, Timer } from "lucide-react";
+import { Gauge, Grid3x3, Shapes, Timer } from "lucide-react";
 
 export const getSidebarNavigationItemIcon = (key: string, className: string = "") => {
   switch (key) {
@@ -41,6 +41,8 @@ export const getSidebarNavigationItemIcon = (key: string, className: string = ""
       return <ArchiveIcon className={cn("size-4 flex-shrink-0", className)} />;
     case "stickies":
       return <MultipleStickyIcon className={cn("size-4 flex-shrink-0", className)} />;
+    case "boards":
+      return <Shapes className={cn("size-4 flex-shrink-0", className)} />;
     case "workload":
       return <Grid3x3 className={cn("size-4 flex-shrink-0", className)} />;
     case "timesheets":

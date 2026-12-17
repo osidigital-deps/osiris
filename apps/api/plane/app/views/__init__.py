@@ -159,6 +159,16 @@ from .timesheet import (
 )
 from .workload import WorkloadEndpoint
 from .leave import HolidayDetailEndpoint, HolidayEndpoint, LeaveDetailEndpoint, LeaveEndpoint
+from .board import (
+    BoardDetailEndpoint,
+    BoardDuplicateEndpoint,
+    BoardElementsEndpoint,
+    BoardIssueQuickCreateEndpoint,
+    BoardIssueQuickUpdateEndpoint,
+    BoardIssueSearchEndpoint,
+    BoardListCreateEndpoint,
+    BoardTicketsEndpoint,
+)
 from .utilisation import (
     UtilisationEndpoint,
     UtilisationEntryEndpoint,
