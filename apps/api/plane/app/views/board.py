@@ -657,15 +657,19 @@ def _normalize_node(raw, default_x=100, default_y=100, z_index=2):
         node.setdefault("stroke", "#1E293B")
         node.setdefault("strokeWidth", 3)
     elif node_type == "arch":
-        node.setdefault("width", 200)
+        from plane.utils.board_arch_ai import ICON_META
+
+        icon_key = str(node.get("iconKey") or "api-server").strip()
+        default_provider, default_accent = ICON_META.get(icon_key, ("infra", "#3B82F6"))
+        node.setdefault("width", 204)
         node.setdefault("height", 84)
-        node.setdefault("iconKey", "api-server")
+        node["iconKey"] = icon_key
         node.setdefault("label", str(node.get("text") or "Service"))
         node.setdefault("sublabel", "")
-        node.setdefault("provider", "infra")
-        node.setdefault("accentColor", "#3B82F6")
+        node.setdefault("provider", default_provider)
+        node.setdefault("accentColor", default_accent)
         node.setdefault("fill", "#FFFFFF")
-        node.setdefault("stroke", node.get("accentColor") or "#3B82F6")
+        node.setdefault("stroke", node.get("accentColor") or default_accent)
         node.setdefault("zIndex", z_index)
     elif node_type == "embed":
         node.setdefault("width", 720)
@@ -1058,6 +1062,119 @@ class BoardGenerateArchitectureEndpoint(BaseAPIView):
                 "model": model_used,
                 "applied": apply_to_board,
                 **generated,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class BoardArchCatalogEndpoint(BaseAPIView):
+    """List supported cloud/enterprise architecture icons (AWS, Azure, GCP, Oracle, Salesforce, Snowflake, K8s) and VPC/Subnet zone presets."""
+
+    @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
+    def get(self, request, slug):
+        from plane.utils.board_arch_ai import get_arch_catalog
+
+        category = request.query_params.get("category") or ""
+        search = request.query_params.get("search") or ""
+        return Response(get_arch_catalog(category=category, search=search), status=status.HTTP_200_OK)
+
+
+class BoardApplyCodeEndpoint(BaseAPIView):
+    """Parse Eraser-style Diagram-as-Code OR Mermaid flowchart syntax and place auto-laid-out architecture nodes & edges onto a board."""
+
+    @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
+    def post(self, request, slug, pk):
+        from plane.utils.board_arch_ai import parse_diagram_code_to_layout
+
+        board = get_object_or_404(
+            Board.objects.select_related("project", "created_by", "updated_by"),
+            workspace__slug=slug,
+            pk=pk,
+        )
+        code = str(request.data.get("code") or "").strip()
+        if not code:
+            return Response({"error": "code is required"}, status=status.HTTP_400_BAD_REQUEST)
+
+        direction = str(request.data.get("direction") or "").strip().upper()
+        replace = bool(request.data.get("replace", False))
+        render_style = str(request.data.get("render_style") or "").strip().lower()
+
+        generated = parse_diagram_code_to_layout(code, direction_override=direction)
+        data = copy.deepcopy(board.data) if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
+        existing_nodes = [] if replace else list(data.get("nodes") or [])
+        existing_edges = [] if replace else list(data.get("edges") or [])
+
+        offset_y = 0
+        if existing_nodes:
+            max_y = max(
+                (float(n.get("y", 0)) + float(n.get("height", 0)) for n in existing_nodes if isinstance(n, dict)),
+                default=0,
+            )
+            offset_y = max(0, round(max_y + 100))
+
+        shifted_nodes = [{**n, "y": round(float(n.get("y", 0)) + offset_y)} for n in generated["nodes"]]
+        data["version"] = data.get("version", 1)
+        data["nodes"] = existing_nodes + shifted_nodes
+        data["edges"] = existing_edges + generated["edges"]
+        if render_style in ("clean", "sketch"):
+            data["renderStyle"] = render_style
+
+        board.data = data
+        board.thumbnail_summary = _compute_thumbnail_summary(data)
+        board.save()
+
+        return Response(
+            {
+                "board_id": str(board.id),
+                "applied": True,
+                "nodes": shifted_nodes,
+                "edges": generated["edges"],
+                "eraser_dsl": generated["eraser_dsl"],
+                "direction": generated["direction"],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class BoardStyleEndpoint(BaseAPIView):
+    """Switch a board between Clean (Lucidchart/Eraser) and Sketch (Excalidraw) style, and/or lock/unlock architecture nodes for Annotate mode."""
+
+    @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
+    def patch(self, request, slug, pk):
+        board = get_object_or_404(
+            Board.objects.select_related("project", "created_by", "updated_by"),
+            workspace__slug=slug,
+            pk=pk,
+        )
+        data = copy.deepcopy(board.data) if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
+
+        render_style = str(request.data.get("render_style") or "").strip().lower()
+        if render_style:
+            if render_style not in ("clean", "sketch"):
+                return Response({"error": "render_style must be 'clean' or 'sketch'"}, status=status.HTTP_400_BAD_REQUEST)
+            data["renderStyle"] = render_style
+
+        locked_count = 0
+        if "lock_diagram" in request.data and request.data.get("lock_diagram") is not None:
+            lock_val = bool(request.data.get("lock_diagram"))
+            next_nodes = []
+            for n in data.get("nodes") or []:
+                if isinstance(n, dict) and n.get("type") in ("arch", "frame", "embed"):
+                    next_nodes.append({**n, "locked": lock_val})
+                    locked_count += 1
+                else:
+                    next_nodes.append(n)
+            data["nodes"] = next_nodes
+
+        board.data = data
+        board.thumbnail_summary = _compute_thumbnail_summary(data)
+        board.save()
+
+        return Response(
+            {
+                "board_id": str(board.id),
+                "renderStyle": data.get("renderStyle") or "clean",
+                "affected_backdrop_nodes": locked_count,
             },
             status=status.HTTP_200_OK,
         )

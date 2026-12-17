@@ -220,6 +220,26 @@ class ForkApi(BaseResource):
     ) -> dict[str, Any]:
         return self._post(f"{workspace_slug}/boards/{board_id}/generate-architecture", data)
 
+    def get_board_arch_catalog(
+        self, workspace_slug: str, category: str = "", search: str = ""
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if category:
+            params["category"] = category
+        if search:
+            params["search"] = search
+        return self._get(f"{workspace_slug}/boards/arch-catalog", params=params or None)
+
+    def apply_board_diagram_code(
+        self, workspace_slug: str, board_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/boards/{board_id}/apply-code", data)
+
+    def set_board_style(
+        self, workspace_slug: str, board_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._patch(f"{workspace_slug}/boards/{board_id}/style", data)
+
     # ---- Whisper Flow meetings (recording, transcript, AI summary, action-items-to-tickets) --------------------
     def list_meetings(
         self,

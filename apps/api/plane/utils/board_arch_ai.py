@@ -140,6 +140,339 @@ ICON_META = {
 
 VALID_ICON_KEYS = set(ICON_META.keys())
 
+ARCH_ZONE_PRESETS = [
+    {"key": "vpc", "title": "VPC (10.0.0.0/16)", "category": "network", "badge": "VPC", "fill": "rgba(240, 253, 250, 0.48)", "stroke": "#0D9488", "strokeStyle": "dashed", "width": 760, "height": 440},
+    {"key": "public-subnet", "title": "Public Subnet (10.0.1.0/24)", "category": "network", "badge": "PUBLIC SUBNET", "fill": "rgba(240, 253, 244, 0.55)", "stroke": "#22C55E", "strokeStyle": "dashed", "width": 380, "height": 300},
+    {"key": "private-subnet", "title": "Private App Subnet (10.0.10.0/24)", "category": "network", "badge": "PRIVATE SUBNET", "fill": "rgba(239, 246, 255, 0.55)", "stroke": "#3B82F6", "strokeStyle": "dashed", "width": 440, "height": 300},
+    {"key": "data-subnet", "title": "Isolated Data Subnet (10.0.20.0/24)", "category": "network", "badge": "DATA SUBNET", "fill": "rgba(238, 242, 255, 0.55)", "stroke": "#4F46E5", "strokeStyle": "dashed", "width": 420, "height": 280},
+    {"key": "az-zone", "title": "Availability Zone (AZ-1)", "category": "network", "badge": "AZ", "fill": "rgba(248, 250, 252, 0.5)", "stroke": "#64748B", "strokeStyle": "dashed", "width": 340, "height": 420},
+    {"key": "dmz-perimeter", "title": "DMZ / Security Perimeter", "category": "network", "badge": "DMZ", "fill": "rgba(254, 242, 242, 0.45)", "stroke": "#EF4444", "strokeStyle": "dashed", "width": 340, "height": 320},
+    {"key": "azure-vnet", "title": "Azure Virtual Network (VNet)", "category": "network", "badge": "VNET", "fill": "rgba(240, 249, 255, 0.55)", "stroke": "#0078D4", "strokeStyle": "dashed", "width": 720, "height": 420},
+    {"key": "oci-vcn", "title": "Oracle OCI VCN", "category": "network", "badge": "OCI VCN", "fill": "rgba(254, 242, 242, 0.45)", "stroke": "#C74634", "strokeStyle": "dashed", "width": 700, "height": 400},
+    {"key": "aws-cloud", "title": "AWS Cloud (Region: ap-south-1)", "category": "cloud", "badge": "AWS CLOUD", "fill": "rgba(255, 247, 237, 0.45)", "stroke": "#EA580C", "strokeStyle": "solid", "width": 880, "height": 520},
+    {"key": "azure-cloud", "title": "Microsoft Azure Subscription", "category": "cloud", "badge": "AZURE", "fill": "rgba(239, 246, 255, 0.45)", "stroke": "#0078D4", "strokeStyle": "solid", "width": 860, "height": 500},
+    {"key": "gcp-cloud", "title": "Google Cloud Project (GCP)", "category": "cloud", "badge": "GCP", "fill": "rgba(239, 246, 255, 0.45)", "stroke": "#4285F4", "strokeStyle": "solid", "width": 860, "height": 500},
+    {"key": "on-prem", "title": "Corporate On-Premises Data Center", "category": "cloud", "badge": "ON-PREM", "fill": "rgba(241, 245, 249, 0.65)", "stroke": "#475569", "strokeStyle": "solid", "width": 520, "height": 360},
+    {"key": "k8s-cluster", "title": "Kubernetes Cluster (EKS / AKS / GKE)", "category": "containers", "badge": "K8S CLUSTER", "fill": "rgba(238, 242, 255, 0.52)", "stroke": "#326CE5", "strokeStyle": "solid", "width": 600, "height": 360},
+    {"key": "k8s-namespace", "title": "K8s Namespace (prod-core)", "category": "containers", "badge": "NAMESPACE", "fill": "rgba(245, 243, 255, 0.52)", "stroke": "#6366F1", "strokeStyle": "dashed", "width": 440, "height": 280},
+    {"key": "docker-host", "title": "Docker Compose / Container Host", "category": "containers", "badge": "DOCKER", "fill": "rgba(240, 249, 255, 0.52)", "stroke": "#2496ED", "strokeStyle": "dashed", "width": 480, "height": 300},
+    {"key": "ai-layer", "title": "GenAI & Agentic Layer", "category": "enterprise", "badge": "GENAI", "fill": "rgba(240, 253, 250, 0.58)", "stroke": "#0D9488", "strokeStyle": "dashed", "width": 520, "height": 320},
+    {"key": "saas-layer", "title": "Enterprise SaaS & ERP Systems", "category": "enterprise", "badge": "ENTERPRISE", "fill": "rgba(240, 249, 255, 0.55)", "stroke": "#00A1E0", "strokeStyle": "dashed", "width": 540, "height": 300},
+    {"key": "swimlane", "title": "Architectural Tier / Swimlane", "category": "enterprise", "badge": "TIER", "fill": "rgba(248, 250, 252, 0.72)", "stroke": "#94A3B8", "strokeStyle": "solid", "width": 680, "height": 220},
+]
+
+
+def _infer_zone_badge(title: str) -> str:
+    lower = (title or "").lower()
+    if "public subnet" in lower:
+        return "PUBLIC SUBNET"
+    if "private" in lower and "subnet" in lower:
+        return "PRIVATE SUBNET"
+    if "data" in lower and "subnet" in lower:
+        return "DATA SUBNET"
+    if "subnet" in lower:
+        return "SUBNET"
+    if "vnet" in lower:
+        return "VNET"
+    if "vcn" in lower:
+        return "OCI VCN"
+    if "vpc" in lower:
+        return "VPC"
+    if "availability zone" in lower or re.search(r"\baz[-\s]?\d", lower):
+        return "AZ"
+    if "dmz" in lower or "perimeter" in lower:
+        return "DMZ"
+    if "kubernetes" in lower or "k8s" in lower or "eks" in lower or "aks" in lower or "gke" in lower:
+        return "K8S CLUSTER"
+    if "namespace" in lower:
+        return "NAMESPACE"
+    if "docker" in lower or "container" in lower:
+        return "DOCKER"
+    if "aws" in lower:
+        return "AWS"
+    if "azure" in lower:
+        return "AZURE"
+    if "gcp" in lower or "google cloud" in lower:
+        return "GCP"
+    if "oracle" in lower or "oci" in lower:
+        return "OCI"
+    if "on-prem" in lower or "on prem" in lower or "data center" in lower:
+        return "ON-PREM"
+    if "ai" in lower or "genai" in lower or "agent" in lower or "bedrock" in lower:
+        return "GENAI"
+    if "enterprise" in lower or "saas" in lower or "erp" in lower:
+        return "ENTERPRISE"
+    return "ZONE"
+
+
+def get_arch_catalog(category: str = "", search: str = "") -> dict:
+    """Return available cloud/enterprise architecture icons and VPC/subnet/cloud zone presets."""
+    cat = (category or "").strip().lower()
+    q = (search or "").strip().lower()
+
+    icons = []
+    for key, (provider, accent) in sorted(ICON_META.items()):
+        if cat and cat not in ("all", "zones", "groups") and provider != cat:
+            continue
+        if q and q not in key and q not in provider:
+            continue
+        icons.append({"iconKey": key, "provider": provider, "accentColor": accent})
+
+    zones = []
+    for z in ARCH_ZONE_PRESETS:
+        if cat and cat not in ("all", "zones", "groups") and z["category"] != cat:
+            continue
+        if q and q not in z["key"] and q not in z["title"].lower() and q not in z["badge"].lower():
+            continue
+        zones.append(z)
+
+    return {
+        "icon_count": len(icons),
+        "zone_count": len(zones),
+        "providers": sorted({p for p, _ in ICON_META.values()}),
+        "icons": icons,
+        "zones": zones,
+    }
+
+
+def _guess_icon_key(text: str) -> str:
+    lower = (text or "").lower()
+    checks = [
+        (r"snowflake|snowpark", "snowflake"),
+        (r"databricks|delta\s*lake|spark", "databricks"),
+        (r"mulesoft|anypoint", "salesforce-mulesoft"),
+        (r"salesforce|sfdc|agentforce", "salesforce"),
+        (r"netsuite", "oracle-netsuite"),
+        (r"oracle.*erp|fusion\s*erp", "oracle-erp"),
+        (r"oracle.*oic|oracle\s*integration", "oracle-oic"),
+        (r"oracle.*oke", "oracle-oke"),
+        (r"\boci\b|oracle\s*cloud", "oracle-oci"),
+        (r"oracle", "oracle-db"),
+        (r"\bsap\b|s/?4hana", "sap"),
+        (r"servicenow|itsm", "servicenow"),
+        (r"workday", "workday"),
+        (r"dynamics\s*365", "dynamics365"),
+        (r"power\s*bi|tableau|looker", "powerbi"),
+        (r"teams|m365|sharepoint", "m365-teams"),
+        (r"slack", "slack"),
+        (r"stripe|payment", "stripe"),
+        (r"plane|jira", "jira-plane"),
+        (r"azure.*aks", "azure-aks"),
+        (r"azure.*function", "azure-functions"),
+        (r"azure.*openai|ai\s*foundry", "azure-openai"),
+        (r"cosmos", "azure-cosmos"),
+        (r"apim|api\s*management", "azure-apim"),
+        (r"front\s*door", "azure-frontdoor"),
+        (r"entra|azure\s*ad", "azure-entra"),
+        (r"fabric|synapse|data\s*factory", "azure-synapse"),
+        (r"blob|adls", "azure-blob"),
+        (r"service\s*bus|event\s*hub", "azure-servicebus"),
+        (r"azure.*sql", "azure-sql"),
+        (r"bigquery", "gcp-bigquery"),
+        (r"cloud\s*run", "gcp-cloudrun"),
+        (r"vertex\s*ai", "gcp-vertex"),
+        (r"\bgke\b", "gcp-gke"),
+        (r"apigee", "gcp-apigee"),
+        (r"pub/?sub", "gcp-pubsub"),
+        (r"docker", "docker"),
+        (r"helm|argocd", "helm"),
+        (r"terraform|cdk|cloudformation", "terraform"),
+        (r"prometheus|grafana|datadog|otel", "prometheus"),
+        (r"istio|mesh|envoy", "k8s-service"),
+        (r"ingress|nginx|traefik", "k8s-ingress"),
+        (r"cloudfront|cdn", "aws-cloudfront"),
+        (r"route\s*53|\bdns\b|cloudflare", "aws-route53"),
+        (r"api\s*gateway|apigw", "aws-apigw"),
+        (r"transit\s*gateway|nat\s*gateway|privatelink", "aws-vpc-gw"),
+        (r"vpn|direct\s*connect|expressroute", "vpn-gateway"),
+        (r"load\s*balanc|\balb\b|\bnlb\b|\belb\b", "aws-alb"),
+        (r"lambda|serverless", "aws-lambda"),
+        (r"fargate|\becs\b", "aws-ecs"),
+        (r"\beks\b", "aws-eks"),
+        (r"kubernetes|k8s", "kubernetes"),
+        (r"\bec2\b", "aws-ec2"),
+        (r"\bs3\b|bucket", "aws-s3"),
+        (r"redshift", "aws-redshift"),
+        (r"dynamo", "aws-dynamodb"),
+        (r"aurora|\brds\b", "aws-rds"),
+        (r"mongo", "mongodb"),
+        (r"mysql|mariadb", "mysql"),
+        (r"postgres|sql|database|\bdb\b", "postgres"),
+        (r"elasticache|redis|valkey|cache", "redis"),
+        (r"\bsqs\b", "aws-sqs"),
+        (r"\bsns\b", "aws-sns"),
+        (r"eventbridge", "aws-eventbridge"),
+        (r"kinesis|firehose", "aws-kinesis"),
+        (r"rabbitmq|activemq|queue", "message-queue"),
+        (r"kafka|confluent", "kafka"),
+        (r"airflow|\bdbt\b|etl|fivetran", "airflow"),
+        (r"sagemaker", "aws-sagemaker"),
+        (r"bedrock|claude", "aws-bedrock"),
+        (r"openai|gpt", "openai-model"),
+        (r"gemini", "gemini-model"),
+        (r"guardrail", "guardrails"),
+        (r"agent|copilot|llm", "llm-agent"),
+        (r"\bmcp\b", "mcp-server"),
+        (r"vector|pinecone|qdrant|rag", "vector-db"),
+        (r"opensearch|elastic", "elasticsearch"),
+        (r"cognito|\biam\b", "aws-cognito"),
+        (r"\bkms\b|secret|vault", "aws-kms"),
+        (r"\bwaf\b|firewall|shield", "aws-waf"),
+        (r"cloudwatch", "aws-cloudwatch"),
+        (r"step\s*function", "aws-stepfunctions"),
+        (r"warehouse|lakehouse", "data-warehouse"),
+        (r"on.?prem|datacenter|mainframe", "on-prem-server"),
+        (r"mobile|ios|android", "client-mobile"),
+        (r"web|browser|react|frontend|client", "client-web"),
+        (r"user|customer|team", "users"),
+        (r"worker|celery|cron", "worker"),
+        (r"webhook|external", "webhook"),
+    ]
+    for pattern, key in checks:
+        if re.search(pattern, lower):
+            return key
+    return "api-server"
+
+
+def parse_diagram_code_to_layout(code: str, direction_override: str = "") -> dict:
+    """Parse Eraser-style Diagram-as-Code OR Mermaid flowchart syntax into a positioned architecture layout."""
+    lines = (code or "").splitlines()
+    direction = (direction_override or "LR").upper()
+    if direction not in ("LR", "TB"):
+        direction = "LR"
+
+    groups = []
+    group_stack = []
+    nodes_by_alias = {}
+    ordered_nodes = []
+    edges = []
+
+    def ensure_node(alias: str, label: str = "", icon_key: str = "", sublabel: str = "") -> str:
+        key = _sanitize_alias(alias)
+        gid = group_stack[-1]["id"] if group_stack else ""
+        if key in nodes_by_alias:
+            existing = nodes_by_alias[key]
+            if label and existing["label"] == alias:
+                existing["label"] = label
+            if icon_key and icon_key in VALID_ICON_KEYS:
+                existing["icon_key"] = icon_key
+            if sublabel:
+                existing["sublabel"] = sublabel
+            if gid and not existing["group_id"]:
+                existing["group_id"] = gid
+            return key
+        clean_label = (label or alias).strip().strip("\"'")
+        resolved_icon = icon_key if icon_key in VALID_ICON_KEYS else _guess_icon_key(clean_label)
+        entry = {
+            "id": key,
+            "label": clean_label[:64],
+            "sublabel": (sublabel or "").strip().strip("\"'")[:64],
+            "icon_key": resolved_icon,
+            "group_id": gid,
+        }
+        nodes_by_alias[key] = entry
+        ordered_nodes.append(entry)
+        return key
+
+    def parse_mermaid_token(token: str) -> str:
+        t = token.strip()
+        m = re.match(r'^([A-Za-z0-9_-]+)\s*(?:\[\(([^)]+)\)\]|\(\(([^)]+)\)\)|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})?$', t)
+        if m:
+            lbl = m.group(2) or m.group(3) or m.group(4) or m.group(5) or m.group(6) or ""
+            return ensure_node(m.group(1), lbl.strip().strip("\"'"))
+        return ensure_node(t, t)
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith(("//", "#", "%%")):
+            continue
+
+        dir_m = re.match(r"^(?:direction|flowchart|graph)\s+(LR|RL|TB|TD|BT|right|left|down|up)\b", line, re.I)
+        if dir_m:
+            d = dir_m.group(1).upper()
+            if not direction_override:
+                direction = "TB" if d in ("TB", "TD", "BT", "DOWN", "UP") else "LR"
+            continue
+
+        if re.match(r"^(?:title|styleMode|colorMode|typeface)\s+", line, re.I):
+            continue
+
+        grp_m = re.match(r'^(?:group\s+)?["\']?([^"\'{]+?)["\']?\s*\{$', line, re.I)
+        if grp_m:
+            gid = f"grp-{len(groups) + 1}"
+            grp = {"id": gid, "title": grp_m.group(1).strip()}
+            groups.append(grp)
+            group_stack.append(grp)
+            continue
+
+        sub_m = re.match(r"^subgraph\s+(.+)$", line, re.I)
+        if sub_m:
+            raw_title = sub_m.group(1).strip().strip("\"'")
+            bracket = re.match(r"^[^\s\[]+\s*\[([^\]]+)\]$", raw_title)
+            title = bracket.group(1) if bracket else raw_title
+            gid = f"grp-{len(groups) + 1}"
+            grp = {"id": gid, "title": title}
+            groups.append(grp)
+            group_stack.append(grp)
+            continue
+
+        if line == "}" or line.lower() == "end":
+            if group_stack:
+                group_stack.pop()
+            continue
+
+        edge_m = re.match(
+            r"^(.+?)\s*(<->|<-->|<--?>|-\.->|-->|==>|->|>|--\s*[^->]+?\s*-->)\s*(?:\|([^|]+)\|\s*)?([^:]+?)(?:\s*:\s*(.+))?$",
+            line,
+        )
+        if edge_m:
+            left_tok, op, pipe_lbl, right_tok, colon_lbl = edge_m.groups()
+            inline_m = re.match(r"^--\s*(.+?)\s*-->$", op.strip())
+            inline_lbl = inline_m.group(1).strip() if inline_m else ""
+            f_id = parse_mermaid_token(left_tok)
+            t_id = parse_mermaid_token(right_tok)
+            lbl = (pipe_lbl or colon_lbl or inline_lbl or "").strip().strip("\"'")
+            edges.append(
+                {
+                    "from_id": f_id,
+                    "to_id": t_id,
+                    "label": lbl,
+                    "dashed": (".-" in op or "-." in op),
+                }
+            )
+            continue
+
+        node_m = re.match(r'^["\']?([^"\'\[\]]+?)["\']?\s*\[([^\]]+)\]$', line)
+        if node_m:
+            alias, attrs = node_m.group(1).strip(), node_m.group(2)
+            if ":" in attrs:
+                ic_m = re.search(r'icon\s*:\s*["\']?([^,"\']+)["\']?', attrs, re.I)
+                lb_m = re.search(r'label\s*:\s*["\']?([^,"\']+)["\']?', attrs, re.I)
+                sb_m = re.search(r'(?:sub|sublabel|desc)\s*:\s*["\']?([^,"\']+)["\']?', attrs, re.I)
+                ensure_node(
+                    alias,
+                    lb_m.group(1).strip() if lb_m else alias,
+                    ic_m.group(1).strip() if ic_m else "",
+                    sb_m.group(1).strip() if sb_m else "",
+                )
+            else:
+                ensure_node(alias, attrs.strip())
+            continue
+
+        if re.match(r"^[A-Za-z0-9 _-]+$", line):
+            ensure_node(line, line)
+
+    return _layout_architecture_spec(
+        {
+            "title": "Architecture Diagram",
+            "direction": direction,
+            "groups": groups,
+            "nodes": ordered_nodes,
+            "edges": edges,
+        },
+        direction,
+    )
+
 FRAME_PALETTE = [
     ("rgba(239, 246, 255, 0.55)", "#60A5FA"),
     ("rgba(240, 253, 244, 0.55)", "#4ADE80"),
@@ -341,6 +674,7 @@ def _layout_architecture_spec(spec: dict, direction_override: str = "") -> dict:
         max_x = max(m["x"] + m["width"] for m in members)
         max_y = max(m["y"] + m["height"] for m in members)
         fill, stroke = FRAME_PALETTE[idx % len(FRAME_PALETTE)]
+        frame_title = str(grp.get("title") or "Tier")[:80]
         frames.append(
             {
                 "id": f"frame-{uuid.uuid4().hex[:8]}",
@@ -349,7 +683,8 @@ def _layout_architecture_spec(spec: dict, direction_override: str = "") -> dict:
                 "y": min_y - 48,
                 "width": (max_x - min_x) + 72,
                 "height": (max_y - min_y) + 84,
-                "title": str(grp.get("title") or "Tier")[:80],
+                "title": frame_title,
+                "badge": _infer_zone_badge(frame_title),
                 "fill": fill,
                 "stroke": stroke,
                 "strokeStyle": "dashed",

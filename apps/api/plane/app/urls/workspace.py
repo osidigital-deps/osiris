@@ -46,6 +46,8 @@ from plane.app.views import (
     LeaveEndpoint,
     HolidayDetailEndpoint,
     HolidayEndpoint,
+    BoardApplyCodeEndpoint,
+    BoardArchCatalogEndpoint,
     BoardDetailEndpoint,
     BoardDuplicateEndpoint,
     BoardElementsEndpoint,
@@ -54,6 +56,7 @@ from plane.app.views import (
     BoardIssueQuickUpdateEndpoint,
     BoardIssueSearchEndpoint,
     BoardListCreateEndpoint,
+    BoardStyleEndpoint,
     BoardTicketsEndpoint,
     MeetingCreateTicketsEndpoint,
     MeetingDetailEndpoint,
@@ -363,6 +366,11 @@ urlpatterns = [
     # fork: infinite canvas boards (Miro-style whiteboards with linked Plane work items)
     path("workspaces/<str:slug>/boards/", BoardListCreateEndpoint.as_view(), name="workspace-boards"),
     path(
+        "workspaces/<str:slug>/boards/arch-catalog/",
+        BoardArchCatalogEndpoint.as_view(),
+        name="workspace-board-arch-catalog",
+    ),
+    path(
         "workspaces/<str:slug>/boards/issues/search/",
         BoardIssueSearchEndpoint.as_view(),
         name="workspace-board-issue-search",
@@ -397,6 +405,16 @@ urlpatterns = [
         "workspaces/<str:slug>/boards/<uuid:pk>/generate-architecture/",
         BoardGenerateArchitectureEndpoint.as_view(),
         name="workspace-board-generate-architecture",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/apply-code/",
+        BoardApplyCodeEndpoint.as_view(),
+        name="workspace-board-apply-code",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/style/",
+        BoardStyleEndpoint.as_view(),
+        name="workspace-board-style",
     ),
     # fork: Whisper Flow meetings (in-app recording, transcript, AI summary, action items -> tickets)
     path("workspaces/<str:slug>/meetings/", MeetingListCreateEndpoint.as_view(), name="workspace-meetings"),

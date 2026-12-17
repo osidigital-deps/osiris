@@ -5,6 +5,8 @@
 from django.urls import path
 
 from plane.api.views.board import (
+    BoardApplyCodeAPIEndpoint,
+    BoardArchCatalogAPIEndpoint,
     BoardDetailAPIEndpoint,
     BoardDuplicateAPIEndpoint,
     BoardElementsAPIEndpoint,
@@ -13,6 +15,7 @@ from plane.api.views.board import (
     BoardIssueQuickUpdateAPIEndpoint,
     BoardIssueSearchAPIEndpoint,
     BoardListCreateAPIEndpoint,
+    BoardStyleAPIEndpoint,
     BoardTicketsAPIEndpoint,
 )
 
@@ -21,6 +24,11 @@ urlpatterns = [
         "workspaces/<str:slug>/boards/",
         BoardListCreateAPIEndpoint.as_view(),
         name="api-workspace-boards",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/arch-catalog/",
+        BoardArchCatalogAPIEndpoint.as_view(),
+        name="api-workspace-board-arch-catalog",
     ),
     path(
         "workspaces/<str:slug>/boards/issues/search/",
@@ -61,5 +69,15 @@ urlpatterns = [
         "workspaces/<str:slug>/boards/<uuid:pk>/generate-architecture/",
         BoardGenerateArchitectureAPIEndpoint.as_view(),
         name="api-workspace-board-generate-architecture",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/apply-code/",
+        BoardApplyCodeAPIEndpoint.as_view(),
+        name="api-workspace-board-apply-code",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/style/",
+        BoardStyleAPIEndpoint.as_view(),
+        name="api-workspace-board-style",
     ),
 ]

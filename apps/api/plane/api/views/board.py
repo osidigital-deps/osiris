@@ -9,6 +9,8 @@ enforce identical permissions, validation, and live Plane work item hydration.
 """
 
 from plane.app.views.board import (
+    BoardApplyCodeEndpoint,
+    BoardArchCatalogEndpoint,
     BoardDetailEndpoint,
     BoardDuplicateEndpoint,
     BoardElementsEndpoint,
@@ -17,6 +19,7 @@ from plane.app.views.board import (
     BoardIssueQuickUpdateEndpoint,
     BoardIssueSearchEndpoint,
     BoardListCreateEndpoint,
+    BoardStyleEndpoint,
     BoardTicketsEndpoint,
 )
 
@@ -56,4 +59,16 @@ class BoardIssueQuickUpdateAPIEndpoint(ApiKeyAccess, BoardIssueQuickUpdateEndpoi
 
 
 class BoardGenerateArchitectureAPIEndpoint(ApiKeyAccess, BoardGenerateArchitectureEndpoint):
+    pass
+
+
+class BoardArchCatalogAPIEndpoint(ApiKeyAccess, BoardArchCatalogEndpoint):
+    pass
+
+
+class BoardApplyCodeAPIEndpoint(ApiKeyAccess, BoardApplyCodeEndpoint):
+    pass
+
+
+class BoardStyleAPIEndpoint(ApiKeyAccess, BoardStyleEndpoint):
     pass

@@ -290,3 +290,107 @@ class TestBoardAPI:
         assert embed_res.status_code == status.HTTP_200_OK
         assert board_id in embed_res.data["embedded_boards"]
         assert len(embed_res.data["embedded_boards"][board_id]["nodes"]) == len(gen_res.data["nodes"])
+
+    @pytest.mark.django_db
+    def test_board_arch_catalog_apply_code_and_style(self, session_client, workspace_setup):
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        # 1. Architecture catalog endpoint (106+ icons & 18+ VPC/Subnet/Cloud/K8s zones)
+        catalog_url = reverse("workspace-board-arch-catalog", kwargs={"slug": ws.slug})
+        cat_res = session_client.get(catalog_url)
+        assert cat_res.status_code == status.HTTP_200_OK
+        assert cat_res.data["icon_count"] >= 100
+        assert cat_res.data["zone_count"] >= 18
+        icon_keys = {item["iconKey"] for item in cat_res.data["icons"]}
+        zone_keys = {item["key"] for item in cat_res.data["zones"]}
+        assert {"salesforce", "oracle-db", "snowflake", "azure-aks", "aws-vpc-gw", "kubernetes"}.issubset(icon_keys)
+        assert {"vpc", "private-subnet", "k8s-namespace", "aws-cloud"}.issubset(zone_keys)
+
+        ent_res = session_client.get(f"{catalog_url}?category=enterprise&search=salesforce")
+        assert ent_res.status_code == status.HTTP_200_OK
+        assert any(item["iconKey"] == "salesforce" for item in ent_res.data["icons"])
+        assert all(item["provider"] == "enterprise" for item in ent_res.data["icons"])
+
+        # 2. Apply Eraser Diagram-as-Code to a board
+        list_url = reverse("workspace-boards", kwargs={"slug": ws.slug})
+        board_res = session_client.post(
+            list_url,
+            {"name": "Enterprise Integration Map", "project_id": str(proj.id)},
+            format="json",
+        )
+        assert board_res.status_code == status.HTTP_201_CREATED
+        board_id = board_res.data["id"]
+
+        apply_url = reverse("workspace-board-apply-code", kwargs={"slug": ws.slug, "pk": board_id})
+        dsl = """
+direction right
+
+group "AWS VPC" {
+  sf [icon: salesforce, label: "Salesforce CRM"]
+  ora [icon: oracle-db, label: "Oracle ERP"]
+  lake [icon: snowflake, label: "Snowflake"]
+}
+
+sf > ora: REST Sync
+ora > lake: CDC Stream
+"""
+        apply_res = session_client.post(
+            apply_url,
+            {"code": dsl, "replace": True, "render_style": "sketch"},
+            format="json",
+        )
+        assert apply_res.status_code == status.HTTP_200_OK
+        assert apply_res.data["applied"] is True
+        frames = [n for n in apply_res.data["nodes"] if n.get("type") == "frame"]
+        arch_nodes = [n for n in apply_res.data["nodes"] if n.get("type") == "arch"]
+        assert len(frames) == 1
+        assert frames[0].get("badge") == "VPC"
+        assert {n["iconKey"] for n in arch_nodes} == {"salesforce", "oracle-db", "snowflake"}
+        assert len(apply_res.data["edges"]) == 2
+        assert "eraser_dsl" in apply_res.data
+
+        # 3. Auto-fill provider/accentColor for arch node added via elements endpoint + sticky annotation
+        elements_url = reverse("workspace-board-elements", kwargs={"slug": ws.slug, "pk": board_id})
+        elem_res = session_client.post(
+            elements_url,
+            {
+                "add_nodes": [
+                    {"id": "extra-arch", "type": "arch", "iconKey": "snowflake", "text": "Analytics WH", "x": 60, "y": 520},
+                    {"id": "review-sticky", "type": "sticky", "text": "Check latency SLA", "x": 320, "y": 520},
+                ]
+            },
+            format="json",
+        )
+        assert elem_res.status_code == status.HTTP_200_OK
+        added_arch = next(n for n in elem_res.data["added_nodes"] if n["id"] == "extra-arch")
+        assert added_arch["provider"] == "data"
+        assert added_arch["accentColor"] == "#29B5E8"
+
+        # 4. Toggle Annotate Lock & Render Style via PATCH /style/
+        style_url = reverse("workspace-board-style", kwargs={"slug": ws.slug, "pk": board_id})
+        lock_res = session_client.patch(
+            style_url,
+            {"render_style": "sketch", "lock_diagram": True},
+            format="json",
+        )
+        assert lock_res.status_code == status.HTTP_200_OK
+        assert lock_res.data["renderStyle"] == "sketch"
+        assert lock_res.data["affected_backdrop_nodes"] >= 5
+
+        board = Board.objects.get(pk=board_id)
+        by_id = {n["id"]: n for n in board.data["nodes"]}
+        assert by_id["extra-arch"]["locked"] is True
+        assert by_id["review-sticky"].get("locked") is not True
+
+        unlock_res = session_client.patch(
+            style_url,
+            {"render_style": "clean", "lock_diagram": False},
+            format="json",
+        )
+        assert unlock_res.status_code == status.HTTP_200_OK
+        assert unlock_res.data["renderStyle"] == "clean"
+        assert unlock_res.data["affected_backdrop_nodes"] >= 5
+        board.refresh_from_db()
+        assert board.data["renderStyle"] == "clean"
+        assert all(not n.get("locked") for n in board.data["nodes"])

@@ -160,6 +160,8 @@ from .timesheet import (
 from .workload import WorkloadEndpoint
 from .leave import HolidayDetailEndpoint, HolidayEndpoint, LeaveDetailEndpoint, LeaveEndpoint
 from .board import (
+    BoardApplyCodeEndpoint,
+    BoardArchCatalogEndpoint,
     BoardDetailEndpoint,
     BoardDuplicateEndpoint,
     BoardElementsEndpoint,
@@ -168,6 +170,7 @@ from .board import (
     BoardIssueQuickUpdateEndpoint,
     BoardIssueSearchEndpoint,
     BoardListCreateEndpoint,
+    BoardStyleEndpoint,
     BoardTicketsEndpoint,
 )
 from .meeting import (

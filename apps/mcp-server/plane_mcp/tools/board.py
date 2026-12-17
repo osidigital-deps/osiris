@@ -99,20 +99,44 @@ ACTIONS = (
         "generate_architecture",
         ("board_id", "prompt"),
         ("direction", "replace", "render_style"),
-        note="generate a multi-tier cloud/system architecture diagram with icons, frames, orthogonal connectors, and Eraser DSL from a prompt",
+        note="generate a multi-tier cloud/system architecture diagram with icons, VPC/subnet frames, orthogonal connectors, and Eraser DSL from a prompt",
+    ),
+    Action(
+        "list_arch_catalog",
+        optional=("category", "search"),
+        note="list all 106 cloud/enterprise icon keys (AWS, Azure, GCP, Oracle, Salesforce, Snowflake, Databricks, SAP, K8s, Docker, GenAI, Network) and 18 VPC/Subnet/Cloud/K8s zone presets",
+        read=True,
+    ),
+    Action(
+        "apply_diagram_code",
+        ("board_id", "code"),
+        ("direction", "replace", "render_style"),
+        note="parse Eraser-style Diagram-as-Code OR Mermaid flowchart syntax and auto-layout architecture icons, VPC/subnet frames, and orthogonal connectors onto the board",
+    ),
+    Action(
+        "embed_board",
+        ("board_id", "source_board_id"),
+        ("title", "x", "y", "width", "height", "locked"),
+        note="embed another workspace architecture diagram / board live onto this board (locked by default so users can draw, highlight, and drop stickies/tickets on top)",
+    ),
+    Action(
+        "set_style",
+        ("board_id",),
+        ("render_style", "lock_diagram"),
+        note="switch between Clean (Lucidchart/Eraser) and Sketch (Excalidraw) style and/or lock/unlock architecture/zone/embed layers for Annotate mode",
     ),
 )
 
 FOOTER = (
-    "Node types for manage_elements add_nodes: 'arch' (iconKey, label, sublabel, provider, accentColor), "
+    "Node types for manage_elements add_nodes: 'arch' (iconKey from list_arch_catalog, label, sublabel, provider, accentColor), "
     "'embed' (sourceBoardId, title, locked - embeds another board/architecture diagram live so users can annotate on top), "
     "'sticky' (text, fill), 'shape' (shapeKind: rectangle|rounded|ellipse|"
-    "diamond|pill|triangle|hexagon|cylinder|parallelogram, text, fill, stroke), 'frame' (title, x, y, width, height), "
+    "diamond|pill|triangle|hexagon|cylinder|parallelogram, text, fill, stroke), 'frame' (title, badge, strokeStyle, x, y, width, height), "
     "'text' (text, fontSize), 'draw' (points, stroke, strokeWidth, penStyle: pen|highlighter), and 'ticket' (issueId). "
     "Edges for add_edges take fromNodeId, toNodeId, optional curve (curved|straight|elbow), color, strokeStyle "
     "(solid|dashed|dotted), endArrow, label. "
     "For create_ticket, pass convert_node_id to replace a sticky/shape in place while keeping its connector arrows. "
-    "priority must be one of urgent, high, medium, low, none. render_style for generate_architecture is 'clean' or 'sketch'."
+    "priority must be one of urgent, high, medium, low, none. render_style is 'clean' or 'sketch'."
 )
 
 LEGACY: dict[str, str] = {}
@@ -138,6 +162,10 @@ def register(mcp: FastMCP) -> None:
             "search_tickets",
             "update_ticket",
             "generate_architecture",
+            "list_arch_catalog",
+            "apply_diagram_code",
+            "embed_board",
+            "set_style",
         ],
         board_id: str = "",
         name: str = "",
@@ -168,6 +196,14 @@ def register(mcp: FastMCP) -> None:
         connect_from_node_id: str = "",
         edge_label: str = "",
         prompt: str = "",
+        code: str = "",
+        category: str = "",
+        source_board_id: str = "",
+        title: str = "",
+        width: float | None = None,  # explicit embed width
+        height: float | None = None,  # explicit embed height
+        locked: bool | None = None,  # False keeps embed unlocked; None defaults to True for markup-ready embeds
+        lock_diagram: bool | None = None,  # False unlocks diagram layer; True locks for Annotate mode; None leaves unchanged
         direction: str = "",
         replace: bool = False,
         render_style: str = "",
@@ -177,6 +213,9 @@ def register(mcp: FastMCP) -> None:
 
         if action == "list":
             return api.list_boards(workspace_slug, project_id=project_id, search=search, starred=starred)
+
+        if action == "list_arch_catalog":
+            return api.get_board_arch_catalog(workspace_slug, category=category, search=search)
 
         if action == "search_tickets":
             return api.search_board_issues(workspace_slug, query=query, project_id=project_id)
@@ -314,5 +353,50 @@ def register(mcp: FastMCP) -> None:
             if render_style:
                 payload["render_style"] = render_style.lower()
             return api.generate_board_architecture(workspace_slug, board_id, payload)
+
+        if action == "apply_diagram_code":
+            if err := needs(action, board_id=board_id, code=code):
+                return err
+            if direction and (error := one_of("direction", direction.upper(), ("LR", "TB"))):
+                return error
+            if render_style and (error := one_of("render_style", render_style.lower(), ("clean", "sketch"))):
+                return error
+            payload = {"code": code, "replace": replace}
+            if direction:
+                payload["direction"] = direction.upper()
+            if render_style:
+                payload["render_style"] = render_style.lower()
+            return api.apply_board_diagram_code(workspace_slug, board_id, payload)
+
+        if action == "embed_board":
+            if err := needs(action, board_id=board_id, source_board_id=source_board_id):
+                return err
+            node_spec: dict[str, Any] = {
+                "type": "embed",
+                "sourceBoardId": source_board_id,
+                "locked": True if locked is None else locked,
+                "zIndex": 0,
+            }
+            if title:
+                node_spec["title"] = title
+            if x is not None:
+                node_spec["x"] = x
+            if y is not None:
+                node_spec["y"] = y
+            if width is not None:
+                node_spec["width"] = width
+            if height is not None:
+                node_spec["height"] = height
+            return api.manage_board_elements(workspace_slug, board_id, {"add_nodes": [node_spec]})
+
+        if action == "set_style":
+            if render_style and (error := one_of("render_style", render_style.lower(), ("clean", "sketch"))):
+                return error
+            payload = {}
+            if render_style:
+                payload["render_style"] = render_style.lower()
+            if lock_diagram is not None:
+                payload["lock_diagram"] = lock_diagram
+            return api.set_board_style(workspace_slug, board_id, payload)
 
         return f"Unknown board action: {action}"

@@ -148,6 +148,45 @@ def test_board_ticket_linking_creation_and_update(mcp, calls):
     assert calls[-1][3]["direction"] == "LR"
     assert calls[-1][3]["render_style"] == "sketch"
 
+    call(mcp, {"action": "list_arch_catalog", "category": "enterprise", "search": "salesforce"})
+    assert calls[-1][0] == "GET" and calls[-1][1].endswith(f"/workspaces/{WS}/boards/arch-catalog/")
+    assert calls[-1][2] == {"category": "enterprise", "search": "salesforce"}
+
+    call(
+        mcp,
+        {
+            "action": "apply_diagram_code",
+            "board_id": BOARD_ID,
+            "code": 'group "AWS VPC" {\n  sf [icon: salesforce, label: "Salesforce CRM"]\n  snow [icon: snowflake, label: "Snowflake"]\n}\nsf > snow: CDC',
+            "direction": "LR",
+            "replace": True,
+            "render_style": "clean",
+        },
+    )
+    assert calls[-1][0] == "POST" and calls[-1][1].endswith(f"/workspaces/{WS}/boards/{BOARD_ID}/apply-code/")
+    assert calls[-1][3]["replace"] is True
+
+    call(
+        mcp,
+        {
+            "action": "embed_board",
+            "board_id": BOARD_ID,
+            "source_board_id": "55555555-5555-5555-5555-555555555555",
+            "title": "Master Cloud Architecture",
+            "x": 100,
+            "y": 100,
+        },
+    )
+    assert calls[-1][0] == "POST" and calls[-1][1].endswith(f"/workspaces/{WS}/boards/{BOARD_ID}/elements/")
+    added = calls[-1][3]["add_nodes"][0]
+    assert added["type"] == "embed"
+    assert added["sourceBoardId"] == "55555555-5555-5555-5555-555555555555"
+    assert added["locked"] is True
+
+    call(mcp, {"action": "set_style", "board_id": BOARD_ID, "render_style": "sketch", "lock_diagram": True})
+    assert calls[-1][0] == "PATCH" and calls[-1][1].endswith(f"/workspaces/{WS}/boards/{BOARD_ID}/style/")
+    assert calls[-1][3] == {"render_style": "sketch", "lock_diagram": True}
+
 
 def test_board_validation_guards(mcp, calls):
     assert "board_id" in str(call(mcp, {"action": "retrieve"}))
