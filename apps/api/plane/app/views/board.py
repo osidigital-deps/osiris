@@ -184,6 +184,47 @@ def _hydrate_linked_issues(workspace_slug, user, data):
     return linked, project_states
 
 
+def _hydrate_embedded_boards(workspace_slug, data, exclude_board_id=None):
+    """Hydrate referenced Boards / Architecture Diagrams embedded as `type: "embed"` nodes."""
+    if not isinstance(data, dict):
+        return {}
+    nodes = data.get("nodes") or []
+    board_ids = []
+    seen = set()
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "embed":
+            continue
+        bid = str(node.get("sourceBoardId") or "").strip()
+        if not bid or bid in seen or (exclude_board_id and bid == str(exclude_board_id)):
+            continue
+        try:
+            uuid.UUID(bid)
+            seen.add(bid)
+            board_ids.append(bid)
+        except ValueError:
+            continue
+    if not board_ids:
+        return {}
+
+    embedded = {}
+    for ref in Board.objects.filter(workspace__slug=workspace_slug, pk__in=board_ids):
+        ref_data = ref.data if isinstance(ref.data, dict) else {}
+        ref_nodes = [
+            n for n in (ref_data.get("nodes") or []) if isinstance(n, dict) and n.get("type") != "embed"
+        ]
+        ref_edges = [e for e in (ref_data.get("edges") or []) if isinstance(e, dict)]
+        embedded[str(ref.id)] = {
+            "id": str(ref.id),
+            "name": ref.name,
+            "icon_color": ref.icon_color,
+            "updated_at": ref.updated_at.isoformat() if ref.updated_at else None,
+            "renderStyle": ref_data.get("renderStyle") or "clean",
+            "nodes": ref_nodes,
+            "edges": ref_edges,
+        }
+    return embedded
+
+
 def _board_summary_json(board, user):
     starred_list = board.starred_by if isinstance(board.starred_by, list) else []
     return {
@@ -293,6 +334,7 @@ class BoardDetailEndpoint(BaseAPIView):
         linked_issues, project_states = _hydrate_linked_issues(slug, request.user, payload["data"])
         payload["linked_issues"] = linked_issues
         payload["project_states"] = project_states
+        payload["embedded_boards"] = _hydrate_embedded_boards(slug, payload["data"], exclude_board_id=board.id)
         return Response(payload, status=status.HTTP_200_OK)
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
@@ -338,6 +380,7 @@ class BoardDetailEndpoint(BaseAPIView):
             linked_issues, project_states = _hydrate_linked_issues(slug, request.user, board.data)
             payload["linked_issues"] = linked_issues
             payload["project_states"] = project_states
+            payload["embedded_boards"] = _hydrate_embedded_boards(slug, board.data, exclude_board_id=board.id)
         return Response(payload, status=status.HTTP_200_OK)
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
@@ -562,7 +605,7 @@ def _normalize_node(raw, default_x=100, default_y=100, z_index=2):
     if not isinstance(raw, dict):
         return None
     node_type = str(raw.get("type") or "sticky")
-    if node_type not in {"sticky", "shape", "text", "frame", "ticket", "draw", "arch"}:
+    if node_type not in {"sticky", "shape", "text", "frame", "ticket", "draw", "arch", "embed"}:
         node_type = "sticky"
     node = dict(raw)
     node["type"] = node_type
@@ -624,6 +667,13 @@ def _normalize_node(raw, default_x=100, default_y=100, z_index=2):
         node.setdefault("fill", "#FFFFFF")
         node.setdefault("stroke", node.get("accentColor") or "#3B82F6")
         node.setdefault("zIndex", z_index)
+    elif node_type == "embed":
+        node.setdefault("width", 720)
+        node.setdefault("height", 440)
+        node.setdefault("title", "Embedded Architecture Diagram")
+        node.setdefault("sourceBoardId", str(node.get("sourceBoardId") or ""))
+        node.setdefault("locked", False)
+        node.setdefault("zIndex", 0)
         node.setdefault("penStyle", "pen")
         node.setdefault("zIndex", z_index)
     return node
@@ -735,6 +785,7 @@ class BoardElementsEndpoint(BaseAPIView):
         payload["data"] = board.data
         payload["linked_issues"] = linked_issues
         payload["project_states"] = project_states
+        payload["embedded_boards"] = _hydrate_embedded_boards(slug, board.data, exclude_board_id=board.id)
         return Response(payload, status=status.HTTP_200_OK)
 
 

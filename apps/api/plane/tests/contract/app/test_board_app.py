@@ -257,3 +257,36 @@ class TestBoardAPI:
         board = Board.objects.get(pk=board_id)
         assert board.data.get("renderStyle") == "sketch"
         assert len(board.data.get("nodes") or []) == len(gen_res.data["nodes"])
+
+        # Embed this architecture board inside a second Planning Board and confirm live hydration
+        planning_res = session_client.post(
+            list_url,
+            {"name": "Sprint Planning & Markup Board", "project_id": str(proj.id)},
+            format="json",
+        )
+        assert planning_res.status_code == status.HTTP_201_CREATED
+        planning_id = planning_res.data["id"]
+
+        embed_url = reverse("workspace-board-elements", kwargs={"slug": ws.slug, "pk": planning_id})
+        embed_res = session_client.post(
+            embed_url,
+            {
+                "add_nodes": [
+                    {
+                        "id": "embed-1",
+                        "type": "embed",
+                        "sourceBoardId": board_id,
+                        "title": "Cloud Architecture Studio",
+                        "locked": True,
+                        "x": 80,
+                        "y": 80,
+                        "width": 760,
+                        "height": 460,
+                    }
+                ]
+            },
+            format="json",
+        )
+        assert embed_res.status_code == status.HTTP_200_OK
+        assert board_id in embed_res.data["embedded_boards"]
+        assert len(embed_res.data["embedded_boards"][board_id]["nodes"]) == len(gen_res.data["nodes"])

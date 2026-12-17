@@ -11,17 +11,31 @@ import {
   ArrowUp,
   Calendar,
   ChevronDown,
+  CopyPlus,
   ExternalLink,
   Flag,
+  Layers,
   Lock,
   Minus,
+  PenTool,
+  RefreshCw,
   Ticket,
+  Unlock,
 } from "lucide-react";
 import { cn } from "@plane/utils";
-import type { IBoardLinkedIssue, IBoardProjectStateOption, TAnchorSide, TBoardNode, TBoardRenderStyle } from "../types";
+import type {
+  IBoardEmbeddedSnapshot,
+  IBoardLinkedIssue,
+  IBoardProjectStateOption,
+  IEmbedNode,
+  TAnchorSide,
+  TBoardNode,
+  TBoardRenderStyle,
+} from "../types";
 import { buildSketchRectPath } from "./arch-dsl";
 import { ArchServiceIcon, getArchIconSpec } from "./arch-icons";
 import { buildFreehandPath, buildVariableWidthStrokePath } from "./canvas-utils";
+import { EmbeddedDiagramPreview } from "./embed-diagram-modal";
 import { ShapeSvg } from "./shape-renderer";
 
 const SKETCH_FONT = '"Virgil", "Segoe Print", "Bradley Hand", "Chalkboard SE", cursive';
@@ -54,6 +68,7 @@ interface CanvasNodeProps {
   isConnectorMode: boolean;
   renderStyle?: TBoardRenderStyle;
   linkedIssue?: IBoardLinkedIssue;
+  embeddedBoard?: IBoardEmbeddedSnapshot;
   projectStates?: IBoardProjectStateOption[];
   onPointerDown: (e: React.PointerEvent, node: TBoardNode) => void;
   onStartEdit: (nodeId: string) => void;
@@ -63,6 +78,10 @@ interface CanvasNodeProps {
   onResizePointerDown: (e: React.PointerEvent, node: TBoardNode, handle: TResizeHandle) => void;
   onAnchorPointerDown: (e: React.PointerEvent, node: TBoardNode, side: TAnchorSide) => void;
   onQuickUpdateIssue: (issueId: string, patch: { state_id?: string; priority?: string }) => Promise<void>;
+  onToggleLockEmbed?: (nodeId: string, nextLocked: boolean, startDrawing?: boolean) => void;
+  onRefreshEmbed?: (sourceBoardId: string) => void;
+  onUnpackEmbed?: (node: IEmbedNode) => void;
+  onOpenEmbeddedBoard?: (sourceBoardId: string) => void;
 }
 
 const RESIZE_HANDLES: { handle: TResizeHandle; className: string; cursor: string }[] = [
@@ -92,6 +111,7 @@ export function CanvasNode({
   isConnectorMode,
   renderStyle = "clean",
   linkedIssue,
+  embeddedBoard,
   projectStates,
   onPointerDown,
   onStartEdit,
@@ -101,6 +121,10 @@ export function CanvasNode({
   onResizePointerDown,
   onAnchorPointerDown,
   onQuickUpdateIssue,
+  onToggleLockEmbed,
+  onRefreshEmbed,
+  onUnpackEmbed,
+  onOpenEmbeddedBoard,
 }: CanvasNodeProps) {
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const [stateDropdownOpen, setStateDropdownOpen] = useState(false);
@@ -116,11 +140,115 @@ export function CanvasNode({
     if (!isSelected) setStateDropdownOpen(false);
   }, [isSelected]);
 
-  const zIndex = node.type === "frame" ? Math.min(0, node.zIndex ?? 0) : (node.zIndex ?? 2);
-  const showAnchors = (isSelected || isConnectorMode) && node.type !== "draw";
+  const zIndex = node.type === "frame" || node.type === "embed" ? Math.min(0, node.zIndex ?? 0) : (node.zIndex ?? 2);
+  const showAnchors =
+    (isSelected || isConnectorMode) && node.type !== "draw" && !(node.type === "embed" && node.locked);
   const isSketch = renderStyle === "sketch";
 
   const renderContent = () => {
+    if (node.type === "embed") {
+      const displayTitle = embeddedBoard?.name || node.title || "Embedded Architecture Diagram";
+      return (
+        <>
+          {/* Interactive floating header bar above the embedded diagram (stays clickable even when locked for markup!) */}
+          <div
+            role="presentation"
+            onPointerDown={(e) => {
+              if (!node.locked) onPointerDown(e, node);
+              else e.stopPropagation();
+            }}
+            className="pointer-events-auto absolute -top-9 right-0 left-0 flex items-center justify-between gap-2 select-none"
+          >
+            <div className="shadow-xs inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-subtle bg-surface-1/95 px-2 py-1 text-[11px] font-semibold text-primary backdrop-blur-xs">
+              <Layers className="size-3.5 shrink-0 text-accent-primary" />
+              <span className="max-w-[220px] truncate">{displayTitle}</span>
+              <span className="rounded bg-accent-subtle px-1.5 py-0.5 text-[9px] font-bold text-accent-primary">
+                Live Embed
+              </span>
+              {node.locked && (
+                <span className="rounded bg-warning-subtle px-1.5 py-0.5 text-[9px] font-semibold text-warning-primary">
+                  Markup Ready
+                </span>
+              )}
+            </div>
+
+            <div className="shadow-xs inline-flex items-center gap-0.5 rounded-lg border border-subtle bg-surface-1/95 p-0.5 backdrop-blur-xs">
+              <button
+                type="button"
+                title={
+                  node.locked
+                    ? "Unlock embed to move or resize it"
+                    : "Pin & lock embed as background so you can write with pen / drop stickies on top"
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleLockEmbed?.(node.id, !node.locked, !node.locked);
+                }}
+                className={cn(
+                  "inline-flex h-6 items-center gap-1 rounded px-1.5 text-[10px] font-medium transition-colors",
+                  node.locked
+                    ? "bg-warning-subtle text-warning-primary hover:opacity-90"
+                    : "text-secondary hover:bg-surface-2 hover:text-primary"
+                )}
+              >
+                {node.locked ? <Unlock className="size-3" /> : <PenTool className="size-3" />}
+                <span>{node.locked ? "Unlock" : "Write on Top"}</span>
+              </button>
+              <button
+                type="button"
+                title="Refresh live diagram from source"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRefreshEmbed?.(node.sourceBoardId);
+                }}
+                className="flex size-6 items-center justify-center rounded text-secondary hover:bg-surface-2 hover:text-primary"
+              >
+                <RefreshCw className="size-3" />
+              </button>
+              <button
+                type="button"
+                title="Unpack editable copy onto this canvas"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnpackEmbed?.(node);
+                }}
+                className="flex size-6 items-center justify-center rounded text-secondary hover:bg-surface-2 hover:text-primary"
+              >
+                <CopyPlus className="size-3" />
+              </button>
+              <button
+                type="button"
+                title="Open source architecture board"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenEmbeddedBoard?.(node.sourceBoardId);
+                }}
+                className="flex size-6 items-center justify-center rounded text-secondary hover:bg-surface-2 hover:text-accent-primary"
+              >
+                <ExternalLink className="size-3" />
+              </button>
+            </div>
+          </div>
+
+          {/* Embedded live architecture canvas body (pointer-events pass through when locked so pen/stickies go right over it!) */}
+          <div
+            className={cn(
+              "shadow-sm h-full w-full overflow-hidden rounded-2xl border-[1.5px] bg-[#FAFBFD] transition-shadow",
+              node.locked ? "pointer-events-none border-dashed border-accent-strong/50" : "border-subtle"
+            )}
+          >
+            {embeddedBoard ? (
+              <EmbeddedDiagramPreview snapshot={embeddedBoard} />
+            ) : (
+              <div className="text-xs flex h-full w-full items-center justify-center text-tertiary">
+                Referenced diagram unavailable or deleted.
+              </div>
+            )}
+          </div>
+        </>
+      );
+    }
+
     if (node.type === "frame") {
       const borderColor = isSelected ? "#3B82F6" : node.stroke || "#CBD5E1";
       const borderStyle = node.strokeStyle === "dashed" ? "dashed" : node.strokeStyle === "dotted" ? "dotted" : "solid";
@@ -631,7 +759,10 @@ export function CanvasNode({
         height: node.height,
         zIndex,
       }}
-      onPointerDown={(e) => onPointerDown(e, node)}
+      onPointerDown={(e) => {
+        if (node.type === "embed" && node.locked) return;
+        onPointerDown(e, node);
+      }}
       onDoubleClick={(e) => {
         e.stopPropagation();
         if (node.locked) return;
@@ -645,7 +776,16 @@ export function CanvasNode({
           onStartEdit(node.id);
         }
       }}
-      className={cn("group/node", node.locked ? "cursor-default" : isEditing ? "cursor-text" : "cursor-move")}
+      className={cn(
+        "group/node",
+        node.type === "embed" && node.locked
+          ? "pointer-events-none"
+          : node.locked
+            ? "cursor-default"
+            : isEditing
+              ? "cursor-text"
+              : "cursor-move"
+      )}
     >
       {renderContent()}
 

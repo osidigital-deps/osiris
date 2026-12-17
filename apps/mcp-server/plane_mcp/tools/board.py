@@ -105,6 +105,7 @@ ACTIONS = (
 
 FOOTER = (
     "Node types for manage_elements add_nodes: 'arch' (iconKey, label, sublabel, provider, accentColor), "
+    "'embed' (sourceBoardId, title, locked - embeds another board/architecture diagram live so users can annotate on top), "
     "'sticky' (text, fill), 'shape' (shapeKind: rectangle|rounded|ellipse|"
     "diamond|pill|triangle|hexagon|cylinder|parallelogram, text, fill, stroke), 'frame' (title, x, y, width, height), "
     "'text' (text, fontSize), 'draw' (points, stroke, strokeWidth, penStyle: pen|highlighter), and 'ticket' (issueId). "

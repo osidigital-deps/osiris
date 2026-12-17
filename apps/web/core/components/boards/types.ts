@@ -51,7 +51,7 @@ export interface IBoardPoint {
 
 export interface IBoardNodeBase {
   id: string;
-  type: "sticky" | "shape" | "text" | "frame" | "ticket" | "draw" | "arch";
+  type: "sticky" | "shape" | "text" | "frame" | "ticket" | "draw" | "arch" | "embed";
   x: number;
   y: number;
   width: number;
@@ -132,7 +132,21 @@ export interface IArchNode extends IBoardNodeBase {
   accentColor?: string;
 }
 
-export type TBoardNode = IStickyNode | IShapeNode | ITextNode | IFrameNode | ITicketNode | IDrawNode | IArchNode;
+export interface IEmbedNode extends IBoardNodeBase {
+  type: "embed";
+  sourceBoardId: string;
+  title?: string;
+}
+
+export type TBoardNode =
+  | IStickyNode
+  | IShapeNode
+  | ITextNode
+  | IFrameNode
+  | ITicketNode
+  | IDrawNode
+  | IArchNode
+  | IEmbedNode;
 
 export interface IBoardEdge {
   id: string;
@@ -225,10 +239,21 @@ export interface IBoardSummary {
   updated_by_name: string | null;
 }
 
+export interface IBoardEmbeddedSnapshot {
+  id: string;
+  name: string;
+  icon_color: string;
+  updated_at: string | null;
+  renderStyle?: TBoardRenderStyle;
+  nodes: TBoardNode[];
+  edges: IBoardEdge[];
+}
+
 export interface IBoardDetail extends IBoardSummary {
   data: IBoardCanvasData;
   linked_issues: Record<string, IBoardLinkedIssue>;
   project_states: Record<string, IBoardProjectStateOption[]>;
+  embedded_boards?: Record<string, IBoardEmbeddedSnapshot>;
 }
 
 export const STICKY_COLORS = [

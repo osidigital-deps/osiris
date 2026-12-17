@@ -20,6 +20,7 @@ import {
   Grid,
   HelpCircle,
   Image as ImageIcon,
+  Layers,
   LayoutGrid,
   Loader2,
   Lock,
@@ -27,6 +28,7 @@ import {
   Maximize2,
   Mic,
   Minus,
+  PenTool,
   Pencil,
   Plus,
   RefreshCw,
@@ -49,10 +51,13 @@ import type {
   IBoardCanvasData,
   IBoardDetail,
   IBoardEdge,
+  IBoardEmbeddedSnapshot,
   IBoardLinkedIssue,
   IBoardPoint,
   IBoardProjectStateOption,
+  IBoardSummary,
   IBoardViewport,
+  IEmbedNode,
   IFrameNode,
   ITicketNode,
   TAnchorSide,
@@ -89,6 +94,7 @@ import {
   screenToCanvas,
   snapValue,
 } from "./canvas-utils";
+import { EmbedDiagramModal } from "./embed-diagram-modal";
 import { TicketPickerModal } from "./ticket-picker-modal";
 
 interface HistorySnapshot {
@@ -160,9 +166,11 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   const [editingTitle, setEditingTitle] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving" | "dirty">("saved");
 
-  // Live hydrated Plane work items
+  // Live hydrated Plane work items & embedded architecture boards
   const [linkedIssues, setLinkedIssues] = useState<Record<string, IBoardLinkedIssue>>({});
   const [projectStates, setProjectStates] = useState<Record<string, IBoardProjectStateOption[]>>({});
+  const [embeddedBoards, setEmbeddedBoards] = useState<Record<string, IBoardEmbeddedSnapshot>>({});
+  const [embedModalOpen, setEmbedModalOpen] = useState(false);
   const [isRefreshingIssues, setIsRefreshingIssues] = useState(false);
 
   // Canvas state
@@ -272,6 +280,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         setRenderStyle(res.data?.renderStyle === "sketch" ? "sketch" : "clean");
         setLinkedIssues(res.linked_issues || {});
         setProjectStates(res.project_states || {});
+        setEmbeddedBoards(res.embedded_boards || {});
         if (res.data?.viewport && typeof res.data.viewport.zoom === "number") {
           setViewport(res.data.viewport);
         } else if (loadedNodes.length > 0 && containerRef.current) {
@@ -900,13 +909,15 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   // Pointer down on a node
   const handleNodePointerDown = (e: React.PointerEvent, node: TBoardNode) => {
     const isStylus = e.pointerType === "pen";
-    // Let pen/eraser/hand/space/middle/right-drag pass straight through to the canvas
+    // Let pen/eraser/hand/space/middle/right-drag (and sticky/shape/text placement over locked/backdrop nodes) pass straight through
     if (
       spacePressed ||
       activeTool === "hand" ||
       activeTool === "draw" ||
       activeTool === "eraser" ||
       (isStylus && stylusAutoDraw) ||
+      ((activeTool === "sticky" || activeTool === "shape" || activeTool === "text") &&
+        (node.locked || node.type === "frame" || node.type === "embed")) ||
       e.button === 1 ||
       e.button === 2
     ) {
@@ -1138,23 +1149,27 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         const minW =
           targetNode?.type === "ticket"
             ? 210
-            : targetNode?.type === "frame"
-              ? 180
-              : targetNode?.type === "arch"
-                ? 140
-                : targetNode?.type === "sticky"
-                  ? 100
-                  : 80;
+            : targetNode?.type === "embed"
+              ? 320
+              : targetNode?.type === "frame"
+                ? 180
+                : targetNode?.type === "arch"
+                  ? 140
+                  : targetNode?.type === "sticky"
+                    ? 100
+                    : 80;
         const minH =
           targetNode?.type === "ticket"
             ? 92
-            : targetNode?.type === "frame"
-              ? 120
-              : targetNode?.type === "arch"
-                ? 58
-                : targetNode?.type === "sticky"
-                  ? 80
-                  : 44;
+            : targetNode?.type === "embed"
+              ? 220
+              : targetNode?.type === "frame"
+                ? 120
+                : targetNode?.type === "arch"
+                  ? 58
+                  : targetNode?.type === "sticky"
+                    ? 80
+                    : 44;
 
         if (cur.handle.includes("e")) nw = Math.max(minW, r.width + dx);
         if (cur.handle.includes("s")) nh = Math.max(minH, r.height + dy);
@@ -1485,6 +1500,162 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     }
   };
 
+  // Embed another workspace Board / Architecture Diagram live onto this canvas
+  const handleEmbedBoard = async (sourceSummary: IBoardSummary, lockAsBackground: boolean) => {
+    try {
+      const detail = await boardService.getBoard(workspaceSlug, sourceSummary.id);
+      const snapshot: IBoardEmbeddedSnapshot = {
+        id: detail.id,
+        name: detail.name,
+        icon_color: detail.icon_color,
+        updated_at: detail.updated_at,
+        renderStyle: detail.data?.renderStyle || "clean",
+        nodes: (detail.data?.nodes || []).filter((n) => n.type !== "embed"),
+        edges: detail.data?.edges || [],
+      };
+      setEmbeddedBoards((prev) => ({ ...prev, [detail.id]: snapshot }));
+      const center = getDropCenter();
+      const embedNode: IEmbedNode = {
+        id: generateId("embed"),
+        type: "embed",
+        sourceBoardId: detail.id,
+        title: detail.name,
+        x: Math.round(center.x - 380),
+        y: Math.round(center.y - 230),
+        width: 760,
+        height: 460,
+        locked: lockAsBackground,
+        zIndex: 0,
+      };
+      commitChange([embedNode, ...nodesRef.current], edgesRef.current);
+      if (lockAsBackground) {
+        setSelectedNodeIds(new Set());
+        setActiveTool("draw");
+      } else {
+        setSelectedNodeIds(new Set([embedNode.id]));
+        setActiveTool("select");
+      }
+      setToast({
+        type: TOAST_TYPE.SUCCESS,
+        title: `Embedded "${detail.name}"`,
+        message: lockAsBackground
+          ? "Locked as background layer so you can draw, highlight, and drop stickies/tickets right on top."
+          : "Drag or resize the embedded diagram, or click 'Write on Top' to annotate over it.",
+      });
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not load diagram to embed" });
+    }
+  };
+
+  const handleToggleLockEmbed = (nodeId: string, nextLocked: boolean, startDrawing = false) => {
+    const nextNodes = nodesRef.current.map((n) => (n.id === nodeId ? { ...n, locked: nextLocked } : n));
+    commitChange(nextNodes, edgesRef.current);
+    if (nextLocked) {
+      setSelectedNodeIds(new Set());
+      if (startDrawing) setActiveTool("draw");
+      setToast({
+        type: TOAST_TYPE.INFO,
+        title: "Diagram locked for markup",
+        message: "Write with pen/Apple Pencil or place stickies & Plane tickets directly on top.",
+      });
+    } else {
+      setSelectedNodeIds(new Set([nodeId]));
+      setActiveTool("select");
+    }
+  };
+
+  const handleRefreshEmbed = async (sourceBoardId: string) => {
+    try {
+      const detail = await boardService.getBoard(workspaceSlug, sourceBoardId);
+      setEmbeddedBoards((prev) => ({
+        ...prev,
+        [detail.id]: {
+          id: detail.id,
+          name: detail.name,
+          icon_color: detail.icon_color,
+          updated_at: detail.updated_at,
+          renderStyle: detail.data?.renderStyle || "clean",
+          nodes: (detail.data?.nodes || []).filter((n) => n.type !== "embed"),
+          edges: detail.data?.edges || [],
+        },
+      }));
+      setToast({ type: TOAST_TYPE.SUCCESS, title: `Synced latest "${detail.name}"` });
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not refresh embedded diagram" });
+    }
+  };
+
+  const handleUnpackEmbed = (embedNode: IEmbedNode) => {
+    const snapshot = embeddedBoards[embedNode.sourceBoardId];
+    if (!snapshot || snapshot.nodes.length === 0) {
+      setToast({ type: TOAST_TYPE.WARNING, title: "Embedded diagram has no elements to unpack" });
+      return;
+    }
+    const minX = Math.min(...snapshot.nodes.map((n) => n.x));
+    const minY = Math.min(...snapshot.nodes.map((n) => n.y));
+    const idMap = new Map<string, string>();
+    const clonedNodes: TBoardNode[] = snapshot.nodes.map((n) => {
+      const newId = generateId(n.type);
+      idMap.set(n.id, newId);
+      return {
+        ...n,
+        id: newId,
+        x: Math.round(embedNode.x + (n.x - minX) + 24),
+        y: Math.round(embedNode.y + (n.y - minY) + 24),
+        locked: false,
+      };
+    });
+    const clonedEdges: IBoardEdge[] = [];
+    for (const e of snapshot.edges) {
+      clonedEdges.push({
+        ...e,
+        id: generateId("edge"),
+        fromNodeId: e.fromNodeId ? idMap.get(e.fromNodeId) : undefined,
+        toNodeId: e.toNodeId ? idMap.get(e.toNodeId) : undefined,
+      });
+    }
+    const remaining = nodesRef.current.filter((n) => n.id !== embedNode.id);
+    commitChange([...remaining, ...clonedNodes], [...edgesRef.current, ...clonedEdges]);
+    setSelectedNodeIds(new Set(clonedNodes.map((n) => n.id)));
+    setActiveTool("select");
+    setToast({
+      type: TOAST_TYPE.SUCCESS,
+      title: "Unpacked editable copy onto canvas",
+      message: `Added ${clonedNodes.length} elements and ${clonedEdges.length} connectors.`,
+    });
+  };
+
+  // 1-click Annotate Mode: lock all architecture/zone/embed nodes so user can freely draw & drop stickies/tickets on top!
+  const archBackdropNodes = useMemo(
+    () => nodes.filter((n) => n.type === "arch" || n.type === "frame" || n.type === "embed"),
+    [nodes]
+  );
+  const isAnnotateLocked = archBackdropNodes.length > 0 && archBackdropNodes.every((n) => Boolean(n.locked));
+
+  const handleToggleAnnotateMode = () => {
+    if (archBackdropNodes.length === 0) {
+      setActiveTool(activeTool === "draw" ? "select" : "draw");
+      return;
+    }
+    const nextLocked = !isAnnotateLocked;
+    const nextNodes = nodesRef.current.map((n) =>
+      n.type === "arch" || n.type === "frame" || n.type === "embed" ? { ...n, locked: nextLocked } : n
+    );
+    commitChange(nextNodes, edgesRef.current);
+    setSelectedNodeIds(new Set());
+    if (nextLocked) {
+      setActiveTool("draw");
+      setToast({
+        type: TOAST_TYPE.SUCCESS,
+        title: "Annotate mode ON",
+        message: "Architecture diagram locked. Write with Pen/Apple Pencil or add stickies & tickets on top.",
+      });
+    } else {
+      setActiveTool("select");
+      setToast({ type: TOAST_TYPE.INFO, title: "Diagram unlocked for editing" });
+    }
+  };
+
   // Helper to get default placement point (either right-click point or viewport center)
   const getDropCenter = () => {
     if (pendingTicketDropPoint) return pendingTicketDropPoint;
@@ -1807,6 +1978,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
               isConnectorMode={activeTool === "connector" || interaction.kind === "connect"}
               renderStyle={renderStyle}
               linkedIssue={node.type === "ticket" ? linkedIssues[node.issueId] : undefined}
+              embeddedBoard={node.type === "embed" ? embeddedBoards[node.sourceBoardId] : undefined}
               projectStates={node.type === "ticket" ? projectStates[node.projectId] : undefined}
               onPointerDown={handleNodePointerDown}
               onStartEdit={(id) => setEditingNodeId(id)}
@@ -1816,6 +1988,10 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
               onResizePointerDown={handleResizePointerDown}
               onAnchorPointerDown={handleAnchorPointerDown}
               onQuickUpdateIssue={handleQuickUpdateIssue}
+              onToggleLockEmbed={handleToggleLockEmbed}
+              onRefreshEmbed={(id) => void handleRefreshEmbed(id)}
+              onUnpackEmbed={handleUnpackEmbed}
+              onOpenEmbeddedBoard={(id) => navigate(`/${workspaceSlug}/boards/${id}`)}
             />
           ))}
         </div>
@@ -2068,6 +2244,35 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         >
           <Pencil className="size-3.5" />
           <span className="hidden lg:inline">{renderStyle === "sketch" ? "Sketch" : "Clean"}</span>
+        </button>
+
+        <button
+          type="button"
+          title="Embed another Architecture Diagram / Board live onto this canvas so you can write & annotate on top"
+          onClick={() => setEmbedModalOpen(true)}
+          className="text-xs inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 font-medium text-primary transition-colors hover:bg-surface-2"
+        >
+          <Layers className="size-3.5 text-accent-primary" />
+          <span className="hidden md:inline">Embed</span>
+        </button>
+
+        <button
+          type="button"
+          title={
+            isAnnotateLocked
+              ? "Annotate Mode ON (diagram locked so you can write & drop stickies on top). Click to unlock."
+              : "Lock diagram layer and switch to Pen so you can write/annotate directly on top"
+          }
+          onClick={handleToggleAnnotateMode}
+          className={cn(
+            "text-xs inline-flex h-7 items-center gap-1 rounded-lg px-2 font-medium transition-colors",
+            isAnnotateLocked
+              ? "bg-warning-subtle text-warning-primary"
+              : "text-secondary hover:bg-surface-2 hover:text-primary"
+          )}
+        >
+          <PenTool className="size-3.5" />
+          <span className="hidden xl:inline">{isAnnotateLocked ? "Unlock" : "Annotate"}</span>
         </button>
 
         <button
@@ -2499,6 +2704,15 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           </div>
         </div>
       )}
+
+      {/* Embed Live Architecture Diagram / Board Modal */}
+      <EmbedDiagramModal
+        workspaceSlug={workspaceSlug}
+        currentBoardId={boardId}
+        isOpen={embedModalOpen}
+        onClose={() => setEmbedModalOpen(false)}
+        onSelectBoard={handleEmbedBoard}
+      />
 
       {/* Link / Create Plane Ticket Modal */}
       <TicketPickerModal
