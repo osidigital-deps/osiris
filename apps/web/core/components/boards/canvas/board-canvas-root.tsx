@@ -21,6 +21,7 @@ import {
   Lock,
   Map as MapIcon,
   Maximize2,
+  Mic,
   Minus,
   Plus,
   RefreshCw,
@@ -1810,6 +1811,15 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           )}
         >
           <Grid className="size-3.5" />
+        </button>
+
+        <button
+          type="button"
+          title="Record meeting for this board"
+          onClick={() => navigate(`/${workspaceSlug}/meetings?boardId=${boardId}`)}
+          className="flex size-7 items-center justify-center rounded-lg text-secondary hover:bg-surface-2 hover:text-primary"
+        >
+          <Mic className="size-3.5" />
         </button>
 
         <button

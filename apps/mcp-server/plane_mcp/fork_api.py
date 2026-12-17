@@ -214,3 +214,38 @@ class ForkApi(BaseResource):
         self, workspace_slug: str, issue_id: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         return self._patch(f"{workspace_slug}/boards/issues/{issue_id}", data)
+
+    # ---- Whisper Flow meetings (recording, transcript, AI summary, action-items-to-tickets) --------------------
+    def list_meetings(
+        self,
+        workspace_slug: str,
+        project_id: str = "",
+        board_id: str = "",
+        search: str = "",
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if project_id:
+            params["project_id"] = project_id
+        if board_id:
+            params["board_id"] = board_id
+        if search:
+            params["search"] = search
+        return self._get(f"{workspace_slug}/meetings", params=params or None)
+
+    def get_meeting(self, workspace_slug: str, meeting_id: str) -> dict[str, Any]:
+        return self._get(f"{workspace_slug}/meetings/{meeting_id}")
+
+    def create_meeting(self, workspace_slug: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/meetings", data)
+
+    def update_meeting(self, workspace_slug: str, meeting_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._patch(f"{workspace_slug}/meetings/{meeting_id}", data)
+
+    def delete_meeting(self, workspace_slug: str, meeting_id: str) -> None:
+        self._delete(f"{workspace_slug}/meetings/{meeting_id}")
+
+    def finalize_meeting(self, workspace_slug: str, meeting_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/meetings/{meeting_id}/finalize", data)
+
+    def create_meeting_tickets(self, workspace_slug: str, meeting_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/meetings/{meeting_id}/create-tickets", data)

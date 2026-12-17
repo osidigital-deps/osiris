@@ -105,6 +105,14 @@ export const coreRoutes: RouteConfigEntry[] = [
           route(":workspaceSlug/boards", "./(all)/[workspaceSlug]/(projects)/boards/page.tsx"),
         ]),
         route(":workspaceSlug/boards/:boardId", "./(all)/[workspaceSlug]/(projects)/boards/[boardId]/page.tsx"),
+        // fork: Whisper Flow meetings (recording, transcript, AI summary, tickets)
+        layout("./(all)/[workspaceSlug]/(projects)/meetings/layout.tsx", [
+          route(":workspaceSlug/meetings", "./(all)/[workspaceSlug]/(projects)/meetings/page.tsx"),
+          route(
+            ":workspaceSlug/meetings/:meetingId",
+            "./(all)/[workspaceSlug]/(projects)/meetings/[meetingId]/page.tsx"
+          ),
+        ]),
         // Stickies
         layout("./(all)/[workspaceSlug]/(projects)/workload/layout.tsx", [
           route(":workspaceSlug/workload", "./(all)/[workspaceSlug]/(projects)/workload/page.tsx"),

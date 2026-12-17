@@ -279,6 +279,14 @@ export const WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS: Record<string, IWorkspac
     access: [EUserWorkspaceRoles.ADMIN, EUserWorkspaceRoles.MEMBER],
     highlight: (pathname: string, url: string) => pathname.includes(url),
   },
+  // fork: Whisper Flow meetings (record meetings, AI summary, action items -> tickets)
+  meetings: {
+    key: "meetings",
+    labelTranslationKey: "sidebar.meetings",
+    href: `/meetings/`,
+    access: [EUserWorkspaceRoles.ADMIN, EUserWorkspaceRoles.MEMBER],
+    highlight: (pathname: string, url: string) => pathname.includes(url),
+  },
   // fork: who is busy or free across every project of the workspace
   workload: {
     key: "workload",
@@ -312,6 +320,7 @@ export const WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS_LINKS: IWorkspaceSidebarN
 export const WORKSPACE_SIDEBAR_STATIC_PINNED_NAVIGATION_ITEMS_LINKS: IWorkspaceSidebarNavigationItem[] = [
   WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS["projects"],
   WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS["boards"],
+  WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS["meetings"],
   WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS["workload"],
   WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS["timesheets"],
   WORKSPACE_SIDEBAR_STATIC_NAVIGATION_ITEMS["utilisation"],

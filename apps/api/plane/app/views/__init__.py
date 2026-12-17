@@ -169,6 +169,13 @@ from .board import (
     BoardListCreateEndpoint,
     BoardTicketsEndpoint,
 )
+from .meeting import (
+    MeetingCreateTicketsEndpoint,
+    MeetingDetailEndpoint,
+    MeetingFinalizeEndpoint,
+    MeetingListCreateEndpoint,
+    MeetingTranscribeChunkEndpoint,
+)
 from .utilisation import (
     UtilisationEndpoint,
     UtilisationEntryEndpoint,

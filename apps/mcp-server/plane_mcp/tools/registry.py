@@ -28,6 +28,7 @@ from plane_mcp.tools import (
     initiative,
     intake,
     label,
+    meeting,
     member,
     milestone,
     module,
@@ -61,6 +62,7 @@ RESOURCES: tuple[ModuleType, ...] = (
     initiative,
     intake,
     label,
+    meeting,
     member,
     milestone,
     module,
@@ -88,6 +90,7 @@ RESOURCES: tuple[ModuleType, ...] = (
     collection,
     custom_property,
     board,
+    meeting,
 )
 
 

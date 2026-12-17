@@ -1,0 +1,174 @@
+# Copyright (c) 2023-present Plane Software, Inc. and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# See the LICENSE file for details.
+
+import pytest
+from django.urls import reverse
+from rest_framework import status
+
+from plane.db.models import Board, Issue, Meeting, Project, ProjectMember, State, Workspace, WorkspaceMember
+
+
+@pytest.mark.contract
+class TestMeetingAPI:
+    """Contract tests for Whisper Flow meeting recording, AI/heuristic summary, and ticket generation."""
+
+    @pytest.fixture
+    def workspace_setup(self, create_user):
+        workspace = Workspace.objects.create(name="Product Ops", slug="product-ops", owner=create_user)
+        WorkspaceMember.objects.create(workspace=workspace, member=create_user, role=20, is_active=True)
+        project = Project.objects.create(
+            workspace=workspace,
+            name="Core Platform",
+            identifier="CORE",
+            created_by=create_user,
+        )
+        ProjectMember.objects.create(
+            workspace=workspace,
+            project=project,
+            member=create_user,
+            role=20,
+            is_active=True,
+        )
+        backlog = State.objects.create(
+            workspace=workspace,
+            project=project,
+            name="Backlog",
+            color="#60646C",
+            group="backlog",
+            sequence=1000,
+            default=True,
+        )
+        board = Board.objects.create(
+            workspace=workspace,
+            project=project,
+            name="Sprint Architecture Board",
+            created_by=create_user,
+            data={"version": 1, "nodes": [], "edges": []},
+        )
+        return {
+            "user": create_user,
+            "workspace": workspace,
+            "project": project,
+            "backlog": backlog,
+            "board": board,
+        }
+
+    @pytest.mark.django_db
+    def test_meeting_create_with_transcript_analyzes_and_crud(self, session_client, workspace_setup, monkeypatch):
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        # Ensure deterministic offline heuristic fallback (no live network call in contract test)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+        list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
+        transcript = (
+            "We decided to move all background uploads to 90-second Opus chunks. "
+            "Action item: Implement retry logic for failed audio chunks before Friday. "
+            "Need to add dark mode validation for the meeting detail page."
+        )
+        create_res = session_client.post(
+            list_url,
+            {
+                "title": "Q4 Architecture Standup",
+                "project_id": str(proj.id),
+                "transcript": transcript,
+            },
+            format="json",
+        )
+        assert create_res.status_code == status.HTTP_201_CREATED
+        meeting_id = create_res.data["id"]
+        assert create_res.data["status"] == Meeting.STATUS_COMPLETED
+        assert create_res.data["summary"]
+        assert len(create_res.data["action_items"]) >= 1
+
+        # List meetings
+        list_res = session_client.get(f"{list_url}?search=Architecture")
+        assert list_res.status_code == status.HTTP_200_OK
+        assert len(list_res.data["meetings"]) == 1
+        assert list_res.data["meetings"][0]["id"] == meeting_id
+
+        # Patch title
+        detail_url = reverse("workspace-meeting-detail", kwargs={"slug": ws.slug, "pk": meeting_id})
+        patch_res = session_client.patch(detail_url, {"title": "Q4 Architecture Standup (Updated)"}, format="json")
+        assert patch_res.status_code == status.HTTP_200_OK
+        assert patch_res.data["title"] == "Q4 Architecture Standup (Updated)"
+
+        # Delete meeting
+        del_res = session_client.delete(detail_url)
+        assert del_res.status_code == status.HTTP_204_NO_CONTENT
+        assert Meeting.objects.filter(workspace=ws).count() == 0
+
+    @pytest.mark.django_db
+    def test_meeting_finalize_auto_creates_tickets_and_drops_on_board(self, session_client, workspace_setup, monkeypatch):
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+        board = workspace_setup["board"]
+
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+        # 1. Start an active recording meeting linked to a project and board
+        list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
+        start_res = session_client.post(
+            list_url,
+            {
+                "title": "Sprint 14 Planning",
+                "project_id": str(proj.id),
+                "board_id": str(board.id),
+                "auto_create_tickets": False,
+            },
+            format="json",
+        )
+        assert start_res.status_code == status.HTTP_201_CREATED
+        assert start_res.data["status"] == Meeting.STATUS_RECORDING
+        meeting_id = start_res.data["id"]
+
+        # 2. Finalize meeting with browser transcript
+        finalize_url = reverse("workspace-meeting-finalize", kwargs={"slug": ws.slug, "pk": meeting_id})
+        fin_res = session_client.post(
+            finalize_url,
+            {
+                "transcript": (
+                    "Agreed to launch the new search bar on Monday. "
+                    "TODO: Build the live transcript waveform component. "
+                    "Follow up: Write unit tests for the meeting ticket generator."
+                ),
+                "duration_seconds": 420,
+                "transcription_provider": "browser_speech",
+            },
+            format="json",
+        )
+        assert fin_res.status_code == status.HTTP_200_OK
+        assert fin_res.data["status"] == Meeting.STATUS_COMPLETED
+        assert fin_res.data["duration_seconds"] == 420
+        assert len(fin_res.data["action_items"]) >= 2
+
+        # 3. Convert action items into real Plane Issues and drop them onto the Miro Board
+        create_tickets_url = reverse("workspace-meeting-create-tickets", kwargs={"slug": ws.slug, "pk": meeting_id})
+        ticket_res = session_client.post(
+            create_tickets_url,
+            {
+                "project_id": str(proj.id),
+                "board_id": str(board.id),
+            },
+            format="json",
+        )
+        assert ticket_res.status_code == status.HTTP_201_CREATED
+        created = ticket_res.data["created_issues"]
+        assert len(created) >= 2
+        assert ticket_res.data["board_placed_count"] == len(created)
+        assert Issue.objects.filter(project=proj).count() == len(created)
+
+        # Verify the Miro Board received a Meeting frame + ticket cards
+        board.refresh_from_db()
+        nodes = board.data.get("nodes", [])
+        frames = [n for n in nodes if n.get("type") == "frame"]
+        tickets = [n for n in nodes if n.get("type") == "ticket"]
+        assert len(frames) == 1
+        assert frames[0]["title"] == "Meeting: Sprint 14 Planning"
+        assert len(tickets) == len(created)

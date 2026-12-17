@@ -18,6 +18,7 @@ from .custom_property import urlpatterns as custom_property_patterns
 from .timesheet import urlpatterns as timesheet_patterns
 from .metrics import urlpatterns as metrics_patterns
 from .board import urlpatterns as board_patterns
+from .meeting import urlpatterns as meeting_patterns
 
 urlpatterns = [
     *asset_patterns,
@@ -36,4 +37,5 @@ urlpatterns = [
     *timesheet_patterns,
     *metrics_patterns,
     *board_patterns,
+    *meeting_patterns,
 ]
