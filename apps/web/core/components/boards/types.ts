@@ -34,7 +34,7 @@ export type TTextAlign = "left" | "center" | "right";
 export type TAnchorSide = "top" | "right" | "bottom" | "left";
 export type TConnectorCurve = "curved" | "straight" | "elbow";
 export type TBoardRenderStyle = "clean" | "sketch";
-export type TArchProvider = "aws" | "gcp" | "azure" | "data" | "infra" | "ai";
+export type TArchProvider = "aws" | "azure" | "gcp" | "oracle" | "enterprise" | "data" | "containers" | "infra" | "ai";
 
 export interface IBoardViewport {
   x: number;
@@ -92,6 +92,7 @@ export interface IFrameNode extends IBoardNodeBase {
   type: "frame";
   title: string;
   fill: string;
+  badge?: string;
 }
 
 export interface ITicketSnapshot {

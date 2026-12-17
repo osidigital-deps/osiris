@@ -12,7 +12,18 @@ import { boardToEraserDsl, boardToMermaid, parseDiagramCode } from "./arch-dsl";
 import { ARCH_CATALOG, ARCH_GROUP_PRESETS, ArchServiceIcon } from "./arch-icons";
 import type { IArchGroupPreset, IArchIconSpec } from "./arch-icons";
 
-type TLibraryTab = "all" | "aws" | "ai" | "data" | "infra" | "groups";
+type TLibraryTab =
+  | "all"
+  | "groups"
+  | "aws"
+  | "azure"
+  | "gcp"
+  | "oracle"
+  | "enterprise"
+  | "data"
+  | "containers"
+  | "ai"
+  | "infra";
 
 interface ArchLibraryDrawerProps {
   defaultCurve: TConnectorCurve;
@@ -38,16 +49,13 @@ export function ArchLibraryDrawer({
     const q = query.trim().toLowerCase();
     return ARCH_CATALOG.filter((item) => {
       if (tab !== "all" && tab !== "groups") {
-        if (tab === "infra") {
-          if (item.provider !== "infra" && item.provider !== "gcp" && item.provider !== "azure") return false;
-        } else if (item.provider !== tab) {
-          return false;
-        }
+        if (item.provider !== tab) return false;
       }
       if (!q) return true;
       return (
         item.label.toLowerCase().includes(q) ||
         item.sublabel.toLowerCase().includes(q) ||
+        item.provider.toLowerCase().includes(q) ||
         item.keywords.some((kw) => kw.includes(q))
       );
     });
@@ -57,14 +65,18 @@ export function ArchLibraryDrawer({
     const q = query.trim().toLowerCase();
     if (!q) return ARCH_GROUP_PRESETS;
     return ARCH_GROUP_PRESETS.filter(
-      (g) => g.title.toLowerCase().includes(q) || g.badge.toLowerCase().includes(q) || g.key.includes(q)
+      (g) =>
+        g.title.toLowerCase().includes(q) ||
+        g.badge.toLowerCase().includes(q) ||
+        g.category.toLowerCase().includes(q) ||
+        g.key.includes(q)
     );
   }, [query]);
 
   return (
     <aside
       onPointerDown={(e) => e.stopPropagation()}
-      className="shadow-xl absolute top-16 bottom-16 left-[72px] z-30 flex w-[274px] flex-col overflow-hidden rounded-2xl border border-subtle bg-surface-1/95 backdrop-blur-md"
+      className="shadow-xl absolute top-16 bottom-16 left-[72px] z-30 flex w-[296px] flex-col overflow-hidden rounded-2xl border border-subtle bg-surface-1/95 backdrop-blur-md"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-subtle px-3 py-2.5">
@@ -90,7 +102,7 @@ export function ArchLibraryDrawer({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search AWS, DB, K8s, AI..."
+            placeholder="Search AWS, Azure, Oracle, Snowflake, VPC..."
             className="text-xs h-8 w-full rounded-lg border border-subtle bg-surface-2/60 pr-2.5 pl-8 text-primary focus:border-accent-strong focus:bg-surface-1 focus:outline-none"
           />
         </div>
@@ -132,11 +144,16 @@ export function ArchLibraryDrawer({
           {(
             [
               { id: "all", label: "All" },
+              { id: "groups", label: "VPC / Zones" },
               { id: "aws", label: "AWS" },
-              { id: "ai", label: "GenAI" },
+              { id: "azure", label: "Azure" },
+              { id: "gcp", label: "GCP" },
+              { id: "oracle", label: "Oracle" },
+              { id: "enterprise", label: "SaaS/ERP" },
               { id: "data", label: "Data" },
-              { id: "infra", label: "Infra" },
-              { id: "groups", label: "Zones" },
+              { id: "containers", label: "K8s/Docker" },
+              { id: "ai", label: "GenAI" },
+              { id: "infra", label: "Network" },
             ] as const
           ).map((item) => (
             <button
@@ -157,35 +174,53 @@ export function ArchLibraryDrawer({
       {/* Scrollable catalog */}
       <div className="flex-1 overflow-y-auto p-2.5">
         {tab === "groups" || (tab === "all" && query.trim().length > 0 && filteredGroups.length > 0) ? (
-          <div className="mb-3">
-            <p className="mb-1.5 text-[10px] font-semibold tracking-wide text-tertiary uppercase">
-              Cloud Zones &amp; Boundaries
-            </p>
-            <div className="flex flex-col gap-1.5">
-              {filteredGroups.map((preset) => (
-                <button
-                  key={preset.key}
-                  type="button"
-                  onClick={() => onPlaceGroupPreset(preset)}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-subtle bg-surface-1 px-2.5 py-2 text-left transition-colors hover:border-accent-strong hover:bg-surface-2/60"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="size-4 shrink-0 rounded border-[1.5px]"
-                      style={{
-                        backgroundColor: preset.fill,
-                        borderColor: preset.stroke,
-                        borderStyle: preset.strokeStyle,
-                      }}
-                    />
-                    <span className="truncate text-[11px] font-medium text-primary">{preset.title}</span>
+          <div className="mb-3 flex flex-col gap-3">
+            {(
+              [
+                { id: "network", title: "Network, VPC & Subnets" },
+                { id: "cloud", title: "Cloud Accounts & On-Prem" },
+                { id: "containers", title: "Containers & Kubernetes" },
+                { id: "enterprise", title: "Enterprise, AI & Swimlanes" },
+              ] as const
+            ).map((sec) => {
+              const items = filteredGroups.filter((g) => g.category === sec.id);
+              if (items.length === 0) return null;
+              return (
+                <div key={sec.id}>
+                  <p className="mb-1.5 text-[10px] font-semibold tracking-wide text-tertiary uppercase">
+                    {sec.title} ({items.length})
+                  </p>
+                  <div className="flex flex-col gap-1.5">
+                    {items.map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => onPlaceGroupPreset(preset)}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-subtle bg-surface-1 px-2.5 py-2 text-left transition-colors hover:border-accent-strong hover:bg-surface-2/60"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="size-4 shrink-0 rounded border-[1.5px]"
+                            style={{
+                              backgroundColor: preset.fill,
+                              borderColor: preset.stroke,
+                              borderStyle: preset.strokeStyle,
+                            }}
+                          />
+                          <span className="truncate text-[11px] font-medium text-primary">{preset.title}</span>
+                        </div>
+                        <span
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold text-white uppercase"
+                          style={{ backgroundColor: preset.stroke }}
+                        >
+                          {preset.badge}
+                        </span>
+                      </button>
+                    ))}
                   </div>
-                  <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[9px] font-semibold text-tertiary">
-                    {preset.badge}
-                  </span>
-                </button>
-              ))}
-            </div>
+                </div>
+              );
+            })}
           </div>
         ) : null}
 
@@ -247,6 +282,16 @@ const STARTER_PROMPTS = [
     label: "Agentic MCP Platform",
     prompt:
       "Enterprise AI Agent platform with React Web App, API Gateway, AI Agent Orchestrator, MCP Tool Server, Amazon Bedrock LLM, Vector DB, and external Slack/GitHub webhooks",
+  },
+  {
+    label: "Salesforce + Oracle + Snowflake",
+    prompt:
+      "Enterprise integration architecture connecting Salesforce CRM, Oracle Fusion ERP, and SAP S/4HANA via MuleSoft and Kafka into a Snowflake AI Data Cloud and Power BI dashboards inside an AWS VPC with Private Subnets",
+  },
+  {
+    label: "Azure AKS + Fabric",
+    prompt:
+      "Enterprise Microsoft Azure architecture inside an Azure VNet with Front Door WAF, Entra ID SSO, Azure APIM, Azure AKS Kubernetes cluster, Cosmos DB, Service Bus, Azure OpenAI, and Microsoft Fabric",
   },
   {
     label: "Data Lakehouse",

@@ -276,7 +276,17 @@ export function CanvasNode({
                 className="text-xs shadow-xs h-6 rounded border border-accent-strong bg-white px-2 font-semibold text-[#1E293B] focus:outline-none"
               />
             ) : (
-              <span>{node.title || "Frame"}</span>
+              <div className="flex items-center gap-1.5">
+                {node.badge && (
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white uppercase"
+                    style={{ backgroundColor: node.stroke || "#3B82F6" }}
+                  >
+                    {node.badge}
+                  </span>
+                )}
+                <span>{node.title || "Frame"}</span>
+              </div>
             )}
           </div>
           {isSketch ? (

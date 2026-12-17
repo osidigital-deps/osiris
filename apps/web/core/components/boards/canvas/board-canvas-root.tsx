@@ -1407,6 +1407,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
       width: preset.width,
       height: preset.height,
       title: preset.title,
+      badge: preset.badge,
       fill: preset.fill,
       stroke: preset.stroke,
       strokeStyle: preset.strokeStyle,
