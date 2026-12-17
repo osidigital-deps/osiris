@@ -7,11 +7,13 @@
 Whisper transcription supports:
   1. Custom OpenAI-compatible Whisper server (WHISPER_API_URL + optional WHISPER_API_KEY)
   2. OpenAI Whisper API (OPENAI_API_KEY or LLM_API_KEY starting with 'sk-')
+  (Client also runs free on-device Whisper Base in a Web Worker when server Whisper is not configured.)
 
 Summarization & action-item extraction supports:
-  1. Anthropic Claude (ANTHROPIC_API_KEY, matching Plane's timesheet_summary setup)
-  2. OpenAI Chat Completions fallback (OPENAI_API_KEY)
-  3. Deterministic heuristic fallback when no LLM API key is configured, so the workflow never blocks.
+  1. Anthropic Claude API (ANTHROPIC_API_KEY)
+  2. Amazon Bedrock Converse API (Claude Sonnet 4.5 / Amazon Nova via EC2 IAM role, zero API keys needed)
+  3. OpenAI Chat Completions fallback (OPENAI_API_KEY)
+  4. Smart deterministic fallback when no LLM provider is reachable, so the workflow never blocks.
 """
 
 # Python imports
@@ -21,18 +23,23 @@ import logging
 import os
 import re
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from html import escape
 
 logger = logging.getLogger("plane.api")
 
 DEFAULT_ANTHROPIC_MODEL = os.environ.get("MEETING_SUMMARY_MODEL", "claude-opus-5-5")
 DEFAULT_WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "whisper-1")
+DEFAULT_BEDROCK_MODELS = (
+    "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+    "apac.amazon.nova-pro-v1:0",
+)
 VALID_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
 
 
 def get_whisper_config():
-    """Return (api_key, base_url, model) if Whisper transcription is configured, else (None, None, None)."""
+    """Return (api_key, base_url, model) if server Whisper transcription is configured, else (None, None, None)."""
     whisper_url = (os.environ.get("WHISPER_API_URL") or "").strip() or None
     whisper_key = (os.environ.get("WHISPER_API_KEY") or "").strip()
     openai_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
@@ -53,14 +60,24 @@ def whisper_available() -> bool:
     return bool(api_key or base_url)
 
 
+def _bedrock_enabled() -> bool:
+    if (os.environ.get("DISABLE_BEDROCK_AI") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return bool((os.environ.get("AWS_REGION") or os.environ.get("BEDROCK_REGION") or "").strip())
+
+
 def ai_summary_available() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    return bool(
+        (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        or (os.environ.get("OPENAI_API_KEY") or "").strip()
+        or _bedrock_enabled()
+    )
 
 
 def transcribe_audio_bytes(audio_bytes: bytes, filename: str = "meeting.webm", offset_seconds: float = 0.0):
     """Transcribe an audio chunk or recording via Whisper API.
 
-    Returns dict {text, segments, provider} or None if Whisper is not configured.
+    Returns dict {text, segments, provider} or None if server Whisper is not configured.
     Raises RuntimeError on transport/API error.
     """
     api_key, base_url, model = get_whisper_config()
@@ -213,8 +230,44 @@ def _normalize_analysis(raw: dict, meeting_title: str, members: list[dict], defa
     }
 
 
+def _infer_relative_due_date(sentence: str) -> str:
+    lower = sentence.lower()
+    today = date.today()
+    if "today" in lower or "eod" in lower:
+        return today.isoformat()
+    if "tomorrow" in lower:
+        return (today + timedelta(days=1)).isoformat()
+    if "next week" in lower:
+        return (today + timedelta(days=7)).isoformat()
+    weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    for idx, day_name in enumerate(weekdays):
+        if re.search(rf"\b(by|on|before|this)\s+{day_name}\b", lower):
+            delta = (idx - today.weekday()) % 7 or 7
+            return (today + timedelta(days=delta)).isoformat()
+    return ""
+
+
+def _clean_task_title(sentence: str) -> str:
+    cleaned = re.sub(
+        r"^(?:um+|uh+|so|okay|ok|alright|basically|actually|well|hey|and|also|then)[,\s]+",
+        "",
+        sentence.strip(),
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"^(?:action item|todo|to-do|follow up|follow-up|next step)[:\-\s]+",
+        "",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = cleaned.strip().rstrip(".,;:")
+    if cleaned:
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned[:96]
+
+
 def _heuristic_fallback(title: str, transcript: str, members: list[dict], default_project_id: str | None) -> dict:
-    """Deterministic fallback when no ANTHROPIC_API_KEY / OPENAI_API_KEY is configured."""
+    """Smart deterministic fallback when no LLM provider is reachable."""
     cleaned = (transcript or "").strip()
     if not cleaned:
         return {
@@ -224,28 +277,45 @@ def _heuristic_fallback(title: str, transcript: str, members: list[dict], defaul
             "action_items": [],
         }
 
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", cleaned) if len(s.strip()) > 12]
+    raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", cleaned) if len(s.strip()) > 10]
+    sentences = []
+    for s in raw_sentences:
+        if len(s) > 220:
+            parts = [p.strip() for p in re.split(r",\s+(?=(?:and|also|then|so we|we need|please)\b)", s, flags=re.I) if len(p.strip()) > 15]
+            sentences.extend(parts or [s])
+        else:
+            sentences.append(s)
+
     summary = " ".join(sentences[:3])[:500] or cleaned[:400]
 
     action_patterns = re.compile(
-        r"\b(will|need to|needs to|should|action item|todo|to-do|follow up|create a ticket|build|fix|implement|update|deploy|send|schedule|review|prepare)\b",
+        r"\b(will|need to|needs to|should|have to|must|let's|lets|can you|please|make sure|action item|todo|to-do|"
+        r"follow up|create|ticket|issue|bug|fix|build|implement|update|deploy|send|schedule|review|prepare|add|"
+        r"set up|setup|configure|test|check|investigate|ship|deliver|design|plan|integrate|connect|share)\b",
         re.I,
     )
-    decision_patterns = re.compile(r"\b(decided|agreed|approved|confirmed|going with|ship|launch)\b", re.I)
+    decision_patterns = re.compile(r"\b(decided|agreed|approved|confirmed|going with|ship|launch|resolved|finalized)\b", re.I)
 
     decisions = [s[:220] for s in sentences if decision_patterns.search(s)][:5]
     raw_items = []
     for sent in sentences:
         if action_patterns.search(sent):
-            short_title = sent[:96].rstrip(".,;:")
+            assignee_guess = ""
+            for m in members:
+                first = (m.get("first_name") or (m.get("display_name") or "").split(" ")[0]).strip()
+                if len(first) >= 3 and re.search(rf"\b{re.escape(first)}\b", sent, re.I):
+                    assignee_guess = m.get("display_name") or first
+                    break
+
+            short_title = _clean_task_title(sent)
             raw_items.append(
                 {
                     "title": short_title,
                     "context": sent,
                     "acceptance_criteria": [f"Complete task discussed in {title}: {short_title}"],
-                    "priority": "high" if re.search(r"\b(urgent|asap|blocker|critical|today)\b", sent, re.I) else "medium",
-                    "assignee_name": "",
-                    "target_date": "",
+                    "priority": "high" if re.search(r"\b(urgent|asap|blocker|critical|today|immediately)\b", sent, re.I) else "medium",
+                    "assignee_name": assignee_guess,
+                    "target_date": _infer_relative_due_date(sent),
                     "quote": sent[:240],
                 }
             )
@@ -331,13 +401,73 @@ ANALYSIS_SCHEMA = {
 }
 
 
+def _analyze_via_bedrock(user_payload: str) -> tuple[dict, str] | None:
+    """Call Claude Sonnet 4.5 / Amazon Nova on AWS Bedrock via Converse forced tool-use for guaranteed JSON."""
+    if not _bedrock_enabled():
+        return None
+    region = (os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "ap-south-1").strip()
+    custom_model = (os.environ.get("BEDROCK_MEETING_MODEL") or "").strip()
+    models = ([custom_model] if custom_model else []) + [m for m in DEFAULT_BEDROCK_MODELS if m != custom_model]
+
+    try:
+        import boto3
+        from botocore.config import Config
+
+        client = boto3.client(
+            "bedrock-runtime",
+            region_name=region,
+            config=Config(read_timeout=90, connect_timeout=10, retries={"max_attempts": 2}),
+        )
+    except Exception as exc:
+        logger.warning("bedrock client init failed: %s", exc)
+        return None
+
+    tool_config = {
+        "tools": [
+            {
+                "toolSpec": {
+                    "name": "record_meeting_analysis",
+                    "description": "Record the structured meeting summary, key decisions, topics, and Plane ticket action items.",
+                    "inputSchema": {"json": ANALYSIS_SCHEMA},
+                }
+            }
+        ],
+        "toolChoice": {"tool": {"name": "record_meeting_analysis"}},
+    }
+
+    for model_id in models:
+        try:
+            response = client.converse(
+                modelId=model_id,
+                system=[{"text": MEETING_SYSTEM_PROMPT}],
+                messages=[{"role": "user", "content": [{"text": user_payload}]}],
+                toolConfig=tool_config,
+                inferenceConfig={"maxTokens": 4096, "temperature": 0.2},
+            )
+            content_blocks = response.get("output", {}).get("message", {}).get("content", [])
+            for block in content_blocks:
+                if "toolUse" in block and isinstance(block["toolUse"].get("input"), dict):
+                    short_label = model_id.split(".")[-1].split("-202")[0]
+                    return block["toolUse"]["input"], f"bedrock:{short_label}"
+            # Fallback if a model returned raw JSON text
+            for block in content_blocks:
+                raw_text = (block.get("text") or "").strip()
+                if raw_text.startswith("{"):
+                    short_label = model_id.split(".")[-1].split("-202")[0]
+                    return json.loads(raw_text), f"bedrock:{short_label}"
+        except Exception as exc:
+            logger.warning("meeting summary via Bedrock (%s) failed: %s", model_id, exc)
+            continue
+    return None
+
+
 def analyze_meeting_transcript(
     title: str,
     transcript: str,
     members: list[dict],
     default_project_id: str | None = None,
 ) -> tuple[dict, str]:
-    """Analyze transcript with Claude (or OpenAI, or heuristic fallback). Returns (analysis_dict, model_used)."""
+    """Analyze transcript with Claude (Anthropic API -> AWS Bedrock -> OpenAI -> smart fallback)."""
     cleaned = (transcript or "").strip()
     if not cleaned:
         return _heuristic_fallback(title, cleaned, members, default_project_id), ""
@@ -353,6 +483,7 @@ def analyze_meeting_transcript(
         ensure_ascii=False,
     )
 
+    # 1. Direct Anthropic API (if ANTHROPIC_API_KEY is configured)
     anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if anthropic_key:
         try:
@@ -374,8 +505,15 @@ def analyze_meeting_transcript(
                 response, "model", DEFAULT_ANTHROPIC_MODEL
             )
         except Exception as exc:
-            logger.warning("meeting summary via Anthropic failed, falling back: %s", exc)
+            logger.warning("meeting summary via Anthropic failed, trying next provider: %s", exc)
 
+    # 2. Amazon Bedrock Claude Sonnet 4.5 / Nova via EC2 IAM role (zero API keys needed on AWS!)
+    bedrock_res = _analyze_via_bedrock(user_payload)
+    if bedrock_res is not None:
+        parsed, model_label = bedrock_res
+        return _normalize_analysis(parsed, title, members, default_project_id), model_label
+
+    # 3. OpenAI API fallback (if OPENAI_API_KEY is configured)
     openai_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
     if openai_key:
         try:

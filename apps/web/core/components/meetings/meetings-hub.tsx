@@ -11,9 +11,9 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  Headphones,
   Loader2,
   Mic,
-  MonitorSpeaker,
   Pause,
   Play,
   Search,
@@ -23,6 +23,7 @@ import {
   Ticket,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from "lucide-react";
 import { TOAST_TYPE, setToast } from "@plane/propel/toast";
@@ -32,9 +33,15 @@ import { boardService } from "@/services/board.service";
 import { meetingService } from "@/services/meeting.service";
 // types
 import type { IBoardProjectOption, IBoardSummary } from "@/components/boards/types";
-import { MeetingAudioRecorder, isLiveSpeechSupported } from "./audio-recorder";
-import type { TAudioSourceMode } from "./audio-recorder";
+import { MeetingAudioRecorder, listAudioInputDevices } from "./audio-recorder";
+import type { IAudioInputDevice, TAudioSourceMode } from "./audio-recorder";
 import type { IMeetingCapabilities, IMeetingSummary, ITranscriptSegment } from "./types";
+import {
+  browserWhisper,
+  DEFAULT_WHISPER_MODEL,
+  decodeAudioBlobTo16kPcm,
+  type IWhisperProgress,
+} from "./whisper-client";
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -101,7 +108,9 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
   const [meetingTitle, setMeetingTitle] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [selectedBoardId, setSelectedBoardId] = useState(initialBoardId);
-  const [audioMode, setAudioMode] = useState<TAudioSourceMode>("mic_and_tab");
+  const [audioMode, setAudioMode] = useState<TAudioSourceMode>("room_mic");
+  const [audioDevices, setAudioDevices] = useState<IAudioInputDevice[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState("default");
   const [autoCreateTickets, setAutoCreateTickets] = useState(false);
 
   // Active recording state
@@ -110,13 +119,16 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [isFinalizing, setIsFinalizing] = useState(false);
+  const [finalizeStage, setFinalizeStage] = useState("");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [audioLevel, setAudioLevel] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveInterim, setLiveInterim] = useState("");
+  const [liveProvider, setLiveProvider] = useState("");
   const [manualNotes, setManualNotes] = useState("");
   const [tabCaptured, setTabCaptured] = useState(false);
   const [chunksUploaded, setChunksUploaded] = useState(0);
+  const [whisperProgress, setWhisperProgress] = useState<IWhisperProgress | null>(null);
 
   // Paste / Dictate modal
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
@@ -127,6 +139,12 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
   // Audio upload input
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [uploadStage, setUploadStage] = useState("");
+
+  const refreshAudioDevices = useCallback(async () => {
+    const devs = await listAudioInputDevices();
+    setAudioDevices(devs);
+  }, []);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -149,7 +167,19 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
 
   useEffect(() => {
     void fetchData();
-  }, [fetchData]);
+    void refreshAudioDevices();
+  }, [fetchData, refreshAudioDevices]);
+
+  // Tick elapsed timer smoothly while actively recording
+  useEffect(() => {
+    if (!isRecording || isPaused) return;
+    const timer = window.setInterval(() => {
+      if (recorderRef.current) {
+        setElapsedSeconds(recorderRef.current.getElapsedSeconds());
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isRecording, isPaused]);
 
   // Cleanup recorder if component unmounts
   useEffect(() => {
@@ -185,25 +215,35 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
       activeMeetingIdRef.current = created.id;
       setLiveTranscript("");
       setLiveInterim("");
+      setLiveProvider("");
       setManualNotes("");
       setElapsedSeconds(0);
       setChunksUploaded(0);
 
+      const useServerWhisper = capabilities.whisper_available;
       const recorder = new MeetingAudioRecorder({
-        onElapsedChange: (sec) => setElapsedSeconds(sec),
-        onLevelChange: (lvl) => setAudioLevel(lvl),
-        onLiveTranscriptChange: (committed, interim, _segments: ITranscriptSegment[]) => {
+        onAudioLevel: (lvl) => setAudioLevel(lvl),
+        onWhisperProgress: (prog) => setWhisperProgress(prog),
+        onWarning: (msg) => {
+          setToast({ type: TOAST_TYPE.WARNING, title: "Audio capture notice", message: msg });
+        },
+        onLiveTranscriptChange: (committed, interim, _segments: ITranscriptSegment[], provider) => {
           setLiveTranscript(committed);
           setLiveInterim(interim);
+          setLiveProvider(provider);
         },
-        onAudioChunkReady: (blob, offsetSec) => {
+        onServerChunkReady: (blob, offsetSec) => {
           const mid = activeMeetingIdRef.current;
-          if (!mid) return;
+          if (!mid || !useServerWhisper) return;
           void meetingService
             .transcribeChunk(workspaceSlug, mid, blob, `chunk-${offsetSec}.webm`, offsetSec)
             .then((res) => {
               if (res.transcribed) {
                 setChunksUploaded((c) => c + 1);
+                if (res.transcript) {
+                  setLiveTranscript(res.transcript);
+                  setLiveProvider("whisper");
+                }
               }
               return res;
             })
@@ -211,20 +251,26 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
         },
       });
 
-      const { tabAudioCaptured, liveSpeechActive } = await recorder.start(audioMode);
+      const { hasTabAudio } = await recorder.start({
+        mode: audioMode,
+        deviceId: selectedDeviceId,
+        useServerWhisper,
+        useLocalWhisper: !useServerWhisper,
+        whisperModelId: DEFAULT_WHISPER_MODEL,
+      });
       recorderRef.current = recorder;
-      setTabCaptured(tabAudioCaptured);
+      setTabCaptured(hasTabAudio);
       setIsRecording(true);
       setIsPaused(false);
+      // Refresh device list now that mic permission is granted so real device labels show
+      void refreshAudioDevices();
 
       setToast({
         type: TOAST_TYPE.SUCCESS,
         title: "Meeting recording started",
-        message: tabAudioCaptured
-          ? "Capturing both your microphone and shared meeting tab audio."
-          : liveSpeechActive
-            ? "Recording microphone with live speech-to-text captions."
-            : "Recording microphone audio.",
+        message: hasTabAudio
+          ? "Capturing microphone + browser tab audio with Whisper."
+          : "Capturing microphone + external speakers (echo cancellation off) with free Whisper.",
       });
     } catch (err) {
       if (activeMeetingIdRef.current) {
@@ -254,21 +300,28 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
     if (!rec || !meetingId || isFinalizing) return;
 
     setIsFinalizing(true);
+    setFinalizeStage(
+      capabilities.whisper_available ? "Finishing audio upload..." : "Transcribing full recording with free Whisper..."
+    );
     setIsRecording(false);
     setIsPaused(false);
     try {
       const result = await rec.stop();
       recorderRef.current = null;
 
-      const combinedTranscript = [result.liveTranscript, manualNotes.trim()].filter(Boolean).join("\n\n").trim();
+      setFinalizeStage("Generating AI summary & detailed Plane tickets...");
+      const combinedTranscript = [result.transcript, manualNotes.trim()].filter(Boolean).join("\n\n").trim();
+      const sendAudioToServer =
+        capabilities.whisper_available && result.finalAudioBlob && result.finalAudioBlob.size < 4_500_000;
+
       const finalized = await meetingService.finalizeMeeting(workspaceSlug, meetingId, {
         transcript: combinedTranscript,
-        segments: result.liveSegments,
-        transcription_provider: capabilities.whisper_available ? "whisper" : "browser_speech",
+        segments: result.segments,
+        transcription_provider: result.transcriptionProvider,
         duration_seconds: result.durationSeconds,
         project_id: selectedProjectId || null,
         auto_create_tickets: autoCreateTickets,
-        audioBlob: result.finalAudioBlob && result.finalAudioBlob.size < 4_500_000 ? result.finalAudioBlob : null,
+        audioBlob: sendAudioToServer ? result.finalAudioBlob : null,
         audioFilename: "meeting-final.webm",
       });
 
@@ -293,6 +346,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
       void fetchData();
     } finally {
       setIsFinalizing(false);
+      setFinalizeStage("");
     }
   };
 
@@ -300,11 +354,15 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (file.size > 24 * 1024 * 1024) {
-      setToast({ type: TOAST_TYPE.ERROR, title: "File too large", message: "Maximum upload size is 24 MB." });
+    if (file.size > 50 * 1024 * 1024) {
+      setToast({ type: TOAST_TYPE.ERROR, title: "File too large", message: "Maximum audio file size is 50 MB." });
       return;
     }
     setIsUploadingAudio(true);
+    const unsub = browserWhisper.onProgress((p) => {
+      setWhisperProgress(p);
+      setUploadStage(p.message);
+    });
     try {
       const created = await meetingService.createMeeting(workspaceSlug, {
         title: meetingTitle.trim() || file.name.replace(/\.[^.]+$/, ""),
@@ -312,24 +370,51 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
         board_id: selectedBoardId || null,
         auto_create_tickets: autoCreateTickets,
       });
+
+      let transcript = "";
+      let segments: ITranscriptSegment[] = [];
+      let durationSeconds = 0;
+      let provider = capabilities.whisper_available ? "whisper" : "local_whisper";
+
+      if (!capabilities.whisper_available) {
+        setUploadStage("Decoding audio for free Whisper transcription...");
+        const pcm16k = await decodeAudioBlobTo16kPcm(file);
+        durationSeconds = Math.round(pcm16k.length / 16000);
+        setUploadStage(`Transcribing ${formatDuration(durationSeconds)} audio with Whisper...`);
+        const res = await browserWhisper.transcribePcm16k(pcm16k, { modelId: DEFAULT_WHISPER_MODEL });
+        transcript = res.text;
+        segments = res.segments;
+      }
+
+      setUploadStage("Generating AI summary & Plane tickets...");
       const finalized = await meetingService.finalizeMeeting(workspaceSlug, created.id, {
-        audioBlob: file,
+        transcript,
+        segments,
+        transcription_provider: provider,
+        duration_seconds: durationSeconds,
+        audioBlob: capabilities.whisper_available && file.size < 24 * 1024 * 1024 ? file : null,
         audioFilename: file.name,
         project_id: selectedProjectId || null,
         auto_create_tickets: autoCreateTickets,
       });
       setToast({
         type: TOAST_TYPE.SUCCESS,
-        title: "Audio processed",
+        title: "Audio transcribed & summarized",
         message: finalized.transcript
           ? `Extracted ${finalized.action_item_count} action items.`
-          : "Configure WHISPER_API_URL or OPENAI_API_KEY on the server for offline audio file transcription, or paste a transcript.",
+          : "No speech was detected in that audio file.",
       });
       navigate(`/${workspaceSlug}/meetings/${finalized.id}`);
-    } catch {
-      setToast({ type: TOAST_TYPE.ERROR, title: "Could not process audio file" });
+    } catch (err) {
+      setToast({
+        type: TOAST_TYPE.ERROR,
+        title: "Could not process audio file",
+        message: err instanceof Error ? err.message : undefined,
+      });
     } finally {
+      unsub();
       setIsUploadingAudio(false);
+      setUploadStage("");
     }
   };
 
@@ -374,7 +459,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
     }
   };
 
-  const speechSupported = isLiveSpeechSupported();
+  const whisperLoaded = browserWhisper.isModelReady(DEFAULT_WHISPER_MODEL);
 
   return (
     <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6 px-6 py-6">
@@ -393,8 +478,8 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             <div>
               <h1 className="text-base font-semibold text-primary">Whisper Flow Meeting Recorder</h1>
               <p className="text-xs text-tertiary">
-                Record live meetings right inside Plane, store the full transcript &amp; AI summary, and turn action
-                items into detailed Plane tickets.
+                1-click recording captures both your voice and external speakers (no screen share needed), transcribes
+                with free Whisper, and turns action items into Plane tickets.
               </p>
             </div>
           </div>
@@ -404,10 +489,10 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             <span className="inline-flex items-center gap-1 rounded-full border border-subtle bg-surface-2 px-2.5 py-1 font-medium text-secondary">
               <Sparkles className="size-3 text-accent-primary" />
               {capabilities.whisper_available
-                ? "Whisper API active"
-                : speechSupported
-                  ? "Free Live Speech active"
-                  : "Audio + Manual transcript"}
+                ? "Server Whisper active"
+                : whisperLoaded
+                  ? "Free Whisper Base ready"
+                  : "Free Whisper Base (on-device)"}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-subtle bg-surface-2 px-2.5 py-1 font-medium text-secondary">
               <CheckCircle2 className="size-3 text-success-primary" />
@@ -453,9 +538,9 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             </select>
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <label htmlFor="meeting-board-select" className="mb-1 block text-[11px] font-medium text-secondary">
-              Link to Miro Board (optional)
+              Miro Board (optional)
             </label>
             <select
               id="meeting-board-select"
@@ -473,40 +558,89 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             </select>
           </div>
 
-          <div className="md:col-span-2">
-            <span className="mb-1 block text-[11px] font-medium text-secondary">Audio source</span>
+          <div className="md:col-span-3">
+            <span className="mb-1 block text-[11px] font-medium text-secondary">Audio capture mode</span>
             <div className="flex h-9 rounded-lg border border-subtle bg-surface-2/60 p-0.5 text-[11px]">
               <button
                 type="button"
                 disabled={isRecording || isFinalizing}
-                onClick={() => setAudioMode("mic_and_tab")}
-                title="Capture your mic plus Teams/Meet/Zoom browser tab audio"
+                onClick={() => setAudioMode("room_mic")}
+                title="Recommended when using laptop or external speakers: captures both your voice and speaker audio with echo cancellation OFF (no screen share popup)."
                 className={cn(
-                  "flex flex-1 items-center justify-center gap-1 rounded-md font-medium transition-colors",
-                  audioMode === "mic_and_tab"
-                    ? "shadow-xs bg-surface-1 text-primary"
-                    : "text-tertiary hover:text-primary"
+                  "flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 font-medium transition-colors",
+                  audioMode === "room_mic" ? "shadow-xs bg-surface-1 text-primary" : "text-tertiary hover:text-primary"
                 )}
               >
-                <MonitorSpeaker className="size-3.5" />
-                Tab+Mic
+                <Volume2 className="size-3.5 shrink-0" />
+                <span className="truncate">Mic + Speakers</span>
               </button>
               <button
                 type="button"
                 disabled={isRecording || isFinalizing}
-                onClick={() => setAudioMode("mic_only")}
-                title="Capture microphone only"
+                onClick={() => setAudioMode("headphones_tab")}
+                title="For headphone users: Chrome will ask which browser call tab to capture audio from so both sides are heard."
                 className={cn(
-                  "flex flex-1 items-center justify-center gap-1 rounded-md font-medium transition-colors",
-                  audioMode === "mic_only" ? "shadow-xs bg-surface-1 text-primary" : "text-tertiary hover:text-primary"
+                  "flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 font-medium transition-colors",
+                  audioMode === "headphones_tab"
+                    ? "shadow-xs bg-surface-1 text-primary"
+                    : "text-tertiary hover:text-primary"
                 )}
               >
-                <Mic className="size-3.5" />
-                Mic
+                <Headphones className="size-3.5 shrink-0" />
+                <span className="truncate">Headphones</span>
               </button>
             </div>
           </div>
         </div>
+
+        {/* Microphone / Virtual Loopback Device selector row */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface-2/50 px-3 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="meeting-device-select" className="font-medium text-secondary">
+              Audio input device:
+            </label>
+            <select
+              id="meeting-device-select"
+              disabled={isRecording || isFinalizing}
+              value={selectedDeviceId}
+              onChange={(e) => setSelectedDeviceId(e.target.value)}
+              className="h-7 max-w-[260px] rounded-md border border-subtle bg-surface-1 px-2 text-[11px] text-primary focus:border-accent-strong focus:outline-none disabled:opacity-60"
+            >
+              <option value="default">System Default Microphone</option>
+              {audioDevices
+                .filter((d) => d.deviceId !== "default")
+                .map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <span className="text-tertiary">
+            {audioMode === "room_mic"
+              ? "No screen share needed: records your voice + external/system speakers (or pick BlackHole/virtual loopback above)."
+              : "Headphones mode: Chrome will ask you to pick the Meet/Teams/Zoom tab with 'Share audio' enabled."}
+          </span>
+        </div>
+
+        {/* Whisper download / transcription progress banner */}
+        {whisperProgress && whisperProgress.status === "loading" && (
+          <div className="mt-3 flex items-center gap-3 rounded-lg border border-accent-subtle bg-accent-subtle/40 px-3 py-2 text-[11px] text-primary">
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-accent-primary" />
+            <div className="flex-1">
+              <div className="flex items-center justify-between">
+                <span className="font-medium">{whisperProgress.message}</span>
+                {typeof whisperProgress.progress === "number" && <span>{whisperProgress.progress}%</span>}
+              </div>
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                <div
+                  className="h-full bg-accent-primary transition-all duration-200"
+                  style={{ width: `${whisperProgress.progress ?? 10}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Action bar OR Active Recording Live Console */}
         {!isRecording && !isFinalizing ? (
@@ -536,7 +670,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
                 className="text-xs inline-flex h-9 items-center gap-1.5 rounded-lg border border-subtle bg-surface-1 px-3 font-medium text-primary hover:bg-surface-2 disabled:opacity-50"
               >
                 {isUploadingAudio ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
-                Upload audio
+                {isUploadingAudio ? uploadStage || "Transcribing..." : "Upload audio"}
               </button>
               <button
                 type="button"
@@ -569,11 +703,9 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
                   {isFinalizing ? "Processing..." : isPaused ? "Paused" : "Recording"}
                 </span>
                 <span className="font-mono text-sm font-semibold text-primary">{formatDuration(elapsedSeconds)}</span>
-                {tabCaptured && (
-                  <span className="rounded bg-accent-subtle px-2 py-0.5 text-[10px] font-semibold text-accent-primary">
-                    Tab + Mic
-                  </span>
-                )}
+                <span className="rounded bg-accent-subtle px-2 py-0.5 text-[10px] font-semibold text-accent-primary">
+                  {tabCaptured ? "Tab + Mic" : "Mic + Speakers"}
+                </span>
                 {chunksUploaded > 0 && (
                   <span className="text-[11px] text-tertiary">{chunksUploaded} Whisper chunk(s) synced</span>
                 )}
@@ -612,7 +744,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
                   className="text-xs shadow-xs inline-flex h-8 items-center gap-1.5 rounded-lg bg-danger-primary px-3.5 font-semibold text-on-color hover:opacity-90 disabled:opacity-60"
                 >
                   {isFinalizing ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
-                  {isFinalizing ? "Summarizing & extracting tickets..." : "End Meeting & Generate Tickets"}
+                  {isFinalizing ? finalizeStage || "Processing..." : "End Meeting & Generate Tickets"}
                 </button>
               </div>
             </div>
@@ -620,7 +752,16 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             {/* Live transcript preview + optional quick notes */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div className="rounded-lg border border-subtle bg-surface-1 p-3">
-                <p className="mb-1 text-[11px] font-semibold text-secondary">Live Transcript Preview</p>
+                <div className="mb-1 flex items-center justify-between">
+                  <p className="text-[11px] font-semibold text-secondary">Live Transcript</p>
+                  {liveProvider && (
+                    <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-tertiary">
+                      {liveProvider === "local_whisper" || liveProvider === "whisper"
+                        ? "Whisper verified"
+                        : "Instant preview (Whisper refines every 15s & on stop)"}
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs max-h-28 overflow-y-auto leading-relaxed text-primary">
                   {liveTranscript || liveInterim ? (
                     <>
@@ -629,7 +770,8 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
                     </>
                   ) : (
                     <span className="text-tertiary">
-                      Listening... Speak clearly or share your meeting tab audio to see live captions here.
+                      Recording room audio (mic + speakers). Whisper transcribes in rolling 15-second passes and runs a
+                      clean full pass when you hit End Meeting.
                     </span>
                   )}
                 </div>
@@ -699,8 +841,8 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             <Mic className="mb-2.5 size-8 text-tertiary" />
             <h3 className="text-sm font-semibold text-primary">No meetings recorded yet</h3>
             <p className="text-xs mt-1 max-w-md text-tertiary">
-              Hit <strong>Start Recording</strong> above when your next meeting begins, or paste a transcript to see
-              Plane summarize it and generate ready-to-ship tickets.
+              Hit <strong>Start Recording</strong> above when your next meeting begins, upload an audio file, or paste a
+              transcript to see Plane summarize it and generate ready-to-ship tickets.
             </p>
           </div>
         ) : (

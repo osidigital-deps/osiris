@@ -63,6 +63,7 @@ class TestMeetingAPI:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("LLM_API_KEY", raising=False)
+        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
 
         list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
         transcript = (
@@ -111,6 +112,7 @@ class TestMeetingAPI:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("LLM_API_KEY", raising=False)
+        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
 
         # 1. Start an active recording meeting linked to a project and board
         list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
