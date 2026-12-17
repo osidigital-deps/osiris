@@ -15,14 +15,15 @@
 #      compose file already expects (deployments/de-presales-poc/docker-
 #      compose.yaml's services read plane-backend:${IMAGE_TAG})
 #   2. pg_dump's the shared standalone-postgres "plane" database
-#   3. writes the new IMAGE_TAG into /opt/plane/.env
+#   3. backs up .env and docker-compose.yaml, syncs docker-compose.yaml,
+#      and writes the new IMAGE_TAG into /opt/plane/.env
 #   4. runs the migrator to completion BEFORE recreating api (schema first)
 #   5. recreates api, worker, beat-worker; waits for HTTP 200 through the
 #      proxy
 #   6. on any failure after step 3, restores the previous IMAGE_TAG and
-#      restarts the previous images. Migrations are NOT reversed (same
-#      reasoning as hades: ours are additive, the old image runs fine
-#      against the migrated schema).
+#      docker-compose.yaml and restarts the previous images. Migrations are
+#      NOT reversed (same reasoning as hades: ours are additive, the old
+#      image runs fine against the migrated schema).
 #   7. removes old wit-* images pulled onto this box
 #
 # What it deliberately never touches: live and space (stock pinned
@@ -40,12 +41,16 @@ ECR_REGISTRY=${2:?usage: deploy.sh <full commit sha> <ecr registry host>}
 SHA=${SHA_FULL:0:7}
 TAG=wit-$SHA
 TS=$(date -u +%Y%m%dT%H%M%SZ)
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SRC_COMPOSE=$SCRIPT_DIR/docker-compose.yaml
 PLANE_DIR=/opt/plane
 DB_DIR=/opt/standalone-db
 LOG_DIR=$PLANE_DIR/logs
 LOG=$LOG_DIR/deploy-$TAG-$TS.log
 ENV_FILE=$PLANE_DIR/.env
 ENV_BACKUP=$ENV_FILE.pre-$TAG-$TS
+COMPOSE_FILE=$PLANE_DIR/docker-compose.yaml
+COMPOSE_BACKUP=$COMPOSE_FILE.pre-$TAG-$TS
 KEEP_PULLS=3 # wit-* images kept on this box for rollback, besides the one running
 
 mkdir -p "$LOG_DIR" "$PLANE_DIR/backups"
@@ -79,23 +84,36 @@ step "pg_dump to $DUMP"
 gzip -t "$DUMP"
 (( $(stat -c %s "$DUMP") > 1000 )) || { step "dump is suspiciously small; stopping before any change"; exit 1; }
 cp -p "$ENV_FILE" "$ENV_BACKUP"
-
-# ------------------------------------------------------- 3. switch the tag
-if grep -q '^IMAGE_TAG=' "$ENV_FILE"; then
-  sed -i -E "s/^IMAGE_TAG=.*/IMAGE_TAG=$TAG/" "$ENV_FILE"
-else
-  printf 'IMAGE_TAG=%s\n' "$TAG" >>"$ENV_FILE"
+if [[ -f $COMPOSE_FILE ]]; then
+  cp -p "$COMPOSE_FILE" "$COMPOSE_BACKUP"
 fi
 
 rollback() {
   step "ROLLING BACK to $PREV_TAG"
   cp -p "$ENV_BACKUP" "$ENV_FILE"
+  if [[ -f $COMPOSE_BACKUP ]]; then
+    cp -p "$COMPOSE_BACKUP" "$COMPOSE_FILE"
+  fi
   compose up -d --no-deps --pull never api worker beat-worker >>"$LOG" 2>&1 || true
   step "rolled back; .env restored from $ENV_BACKUP; database dump $DUMP"
   fail_tail
   exit 1
 }
 trap rollback ERR
+
+# ------------------------------------------------------- 3. switch the tag
+if [[ -f $SRC_COMPOSE && ! $SRC_COMPOSE -ef $COMPOSE_FILE ]]; then
+  step "syncing docker-compose.yaml"
+  cp "$SRC_COMPOSE" "$COMPOSE_FILE"
+  if [[ -f $COMPOSE_BACKUP ]]; then
+    diff -u "$COMPOSE_BACKUP" "$COMPOSE_FILE" >>"$LOG" || true
+  fi
+fi
+if grep -q '^IMAGE_TAG=' "$ENV_FILE"; then
+  sed -i -E "s/^IMAGE_TAG=.*/IMAGE_TAG=$TAG/" "$ENV_FILE"
+else
+  printf 'IMAGE_TAG=%s\n' "$TAG" >>"$ENV_FILE"
+fi
 
 # ---------------------------------------------------------- 4. migrations
 step "running migrator"

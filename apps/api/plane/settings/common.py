@@ -141,6 +141,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "anon": "30/minute",
         "asset_id": "5/minute",
+        "teams_bot": os.environ.get("TEAMS_BOT_RATE_LIMIT", "120/minute"),
     },
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
@@ -348,6 +349,8 @@ CELERY_IMPORTS = (
     # issue version tasks
     "plane.bgtasks.issue_version_sync",
     "plane.bgtasks.issue_description_version_sync",
+    # teams bot
+    "plane.bgtasks.teams_bot_task",
 )
 
 FILE_SIZE_LIMIT = int(os.environ.get("FILE_SIZE_LIMIT", 5242880))
@@ -561,6 +564,32 @@ SCRIPT_CAPABLE_MIME_TYPES: frozenset[str] = frozenset(
 
 # Seed directory path
 SEED_DIR = os.path.join(BASE_DIR, "seeds")
+
+# Microsoft Teams Bot
+TEAMS_BOT_APP_ID = os.environ.get("TEAMS_BOT_APP_ID", "").strip().strip('"').strip("'")
+TEAMS_BOT_APP_PASSWORD = os.environ.get("TEAMS_BOT_APP_PASSWORD", "").strip().strip('"').strip("'")
+TEAMS_BOT_TENANT_ID = os.environ.get("TEAMS_BOT_TENANT_ID", "").strip().strip('"').strip("'")
+TEAMS_BOT_DEFAULT_WORKSPACE = os.environ.get("TEAMS_BOT_DEFAULT_WORKSPACE", "").strip().strip('"').strip("'")
+TEAMS_BOT_ASYNC_MESSAGES = os.environ.get("TEAMS_BOT_ASYNC_MESSAGES", "0") == "1"
+
+
+def _parse_teams_allowed_hosts(raw: str) -> list[str]:
+    hosts: list[str] = []
+    cleaned_raw = raw.strip().strip('"').strip("'")
+    for part in cleaned_raw.split(","):
+        item = part.strip().strip('"').strip("'")
+        if not item:
+            continue
+        if "://" in item:
+            host = (urlparse(item).hostname or "").strip().lower().rstrip(".")
+        else:
+            host = item.split("/")[0].split(":")[0].strip().lower().rstrip(".")
+        if host:
+            hosts.append(host)
+    return hosts
+
+
+TEAMS_BOT_ALLOWED_HOSTS = _parse_teams_allowed_hosts(os.environ.get("TEAMS_BOT_ALLOWED_HOSTS", ""))
 
 ENABLE_DRF_SPECTACULAR = os.environ.get("ENABLE_DRF_SPECTACULAR", "0") == "1"
 

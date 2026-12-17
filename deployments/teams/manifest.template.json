@@ -1,0 +1,77 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.25",
+  "version": "${TEAMS_APP_VERSION}",
+  "id": "${TEAMS_APP_ID}",
+  "supportsChannelFeatures": "tier1",
+  "name": {
+    "short": "Osiris",
+    "full": "Osiris Work Items & Timesheets"
+  },
+  "developer": {
+    "name": "OSI Digital",
+    "websiteUrl": "https://${OSIRIS_DOMAIN}",
+    "privacyUrl": "https://${OSIRIS_DOMAIN}",
+    "termsOfUseUrl": "https://${OSIRIS_DOMAIN}"
+  },
+  "description": {
+    "short": "Osiris work item previews, OQL search, and timesheets",
+    "full": "Look up Osiris work items, run OQL queries, log hours to timesheets, and preview Osiris links directly inside Microsoft Teams."
+  },
+  "icons": {
+    "outline": "outline.png",
+    "color": "color.png"
+  },
+  "accentColor": "#3E63DD",
+  "bots": [
+    {
+      "botId": "${TEAMS_BOT_APP_ID}",
+      "scopes": ["personal", "team", "groupChat"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal", "team", "groupChat"],
+          "commands": [
+            {
+              "title": "my work",
+              "description": "List your open assigned/led work items"
+            },
+            {
+              "title": "my work overdue",
+              "description": "List your overdue work items"
+            },
+            {
+              "title": "search",
+              "description": "Run an OQL query (e.g. search priority = urgent)"
+            },
+            {
+              "title": "log",
+              "description": "Log time on a work item (e.g. log 2h on OSI-142 [Activity])"
+            },
+            {
+              "title": "help",
+              "description": "Show Osiris bot commands"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "composeExtensions": [
+    {
+      "botId": "${TEAMS_BOT_APP_ID}",
+      "commands": [],
+      "messageHandlers": [
+        {
+          "type": "link",
+          "value": {
+            "domains": ["${OSIRIS_DOMAIN}"],
+            "supportsAnonymizedPayloads": false
+          }
+        }
+      ]
+    }
+  ],
+  "validDomains": ["${OSIRIS_DOMAIN}"]
+}
