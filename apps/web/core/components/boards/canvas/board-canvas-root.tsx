@@ -1081,8 +1081,23 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         let ny = r.y;
         let nw = r.width;
         let nh = r.height;
-        const minW = 80;
-        const minH = 44;
+        const targetNode = nodesRef.current.find((n) => n.id === cur.nodeId);
+        const minW =
+          targetNode?.type === "ticket"
+            ? 210
+            : targetNode?.type === "frame"
+              ? 180
+              : targetNode?.type === "sticky"
+                ? 100
+                : 80;
+        const minH =
+          targetNode?.type === "ticket"
+            ? 92
+            : targetNode?.type === "frame"
+              ? 120
+              : targetNode?.type === "sticky"
+                ? 80
+                : 44;
 
         if (cur.handle.includes("e")) nw = Math.max(minW, r.width + dx);
         if (cur.handle.includes("s")) nh = Math.max(minH, r.height + dy);

@@ -215,7 +215,7 @@ export function CanvasNode({
             strokeWidth={node.strokeWidth ?? 2}
             strokeStyle={node.strokeStyle ?? "solid"}
           />
-          <div className="relative z-10 flex h-full w-full items-center justify-center px-4 py-2">
+          <div className="relative z-10 flex h-full w-full items-center justify-center overflow-hidden px-4 py-2">
             {isEditing ? (
               <textarea
                 ref={textRef}
@@ -252,7 +252,7 @@ export function CanvasNode({
 
     if (node.type === "text") {
       return (
-        <div className="flex h-full w-full items-start p-1" style={{ opacity: node.opacity ?? 1 }}>
+        <div className="flex h-full w-full items-start overflow-hidden p-1" style={{ opacity: node.opacity ?? 1 }}>
           {isEditing ? (
             <textarea
               ref={textRef}
@@ -332,15 +332,28 @@ export function CanvasNode({
     const projectId = issue?.project_id || node.projectId;
     const states = projectStates ?? [];
 
+    const isCompact = node.height < 118 || node.width < 240;
+    const isNarrow = node.width < 220;
+
     return (
-      <div className="flex h-full w-full flex-col justify-between rounded-xl border border-subtle bg-surface-1 bg-white p-3.5 shadow-[0_8px_24px_rgba(15,23,42,0.08),0_1px_3px_rgba(15,23,42,0.06)]">
+      <div
+        className={cn(
+          "flex h-full w-full flex-col justify-between rounded-xl border border-subtle bg-surface-1 shadow-[0_8px_24px_rgba(15,23,42,0.08),0_1px_3px_rgba(15,23,42,0.06)]",
+          isCompact ? "p-2.5" : "p-3.5",
+          stateDropdownOpen ? "overflow-visible" : "overflow-hidden"
+        )}
+      >
         {/* Top breadcrumb & open link */}
-        <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-secondary">
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <div className={cn("flex items-center justify-between gap-1.5", isCompact ? "mb-1" : "mb-1.5")}>
+            <div className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-secondary">
               <Ticket className="size-3.5 flex-shrink-0 text-accent-primary" />
-              <span className="truncate">{projectName}</span>
-              <span className="text-tertiary">/</span>
+              {!isNarrow && (
+                <>
+                  <span className="truncate">{projectName}</span>
+                  <span className="text-tertiary">/</span>
+                </>
+              )}
               <span className="flex-shrink-0 font-semibold text-primary">{identifier}</span>
             </div>
             <a
@@ -349,21 +362,33 @@ export function CanvasNode({
               rel="noreferrer"
               title="Open work item in Plane"
               onMouseDown={(e) => e.stopPropagation()}
-              className="flex-shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-surface-2 hover:text-accent-primary"
+              className="flex-shrink-0 rounded p-0.5 text-tertiary transition-colors hover:bg-surface-2 hover:text-accent-primary"
             >
               <ExternalLink className="size-3.5" />
             </a>
           </div>
 
           {/* Ticket title */}
-          <h4 className="line-clamp-2 text-[14px] leading-snug font-semibold text-primary select-none">{title}</h4>
+          <h4
+            className={cn(
+              "leading-snug font-semibold text-primary select-none",
+              isCompact ? "line-clamp-1 text-[13px]" : "line-clamp-2 text-[14px]"
+            )}
+          >
+            {title}
+          </h4>
         </div>
 
         {/* Bottom metadata bar: live state pill, priority, date, assignees */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex items-center gap-2">
+        <div
+          className={cn(
+            "flex flex-shrink-0 items-center justify-between gap-1.5",
+            isCompact ? "mt-1.5" : "mt-2.5 pt-1"
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
             {/* Clickable live state switcher */}
-            <div className="relative">
+            <div className="relative min-w-0">
               <button
                 type="button"
                 onMouseDown={(e) => e.stopPropagation()}
@@ -372,7 +397,7 @@ export function CanvasNode({
                   if (states.length > 0) setStateDropdownOpen((v) => !v);
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wide uppercase transition-opacity",
+                  "inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase transition-opacity",
                   states.length > 0 ? "cursor-pointer hover:opacity-85" : "cursor-default"
                 )}
                 style={{
@@ -380,9 +405,9 @@ export function CanvasNode({
                   color: stateColor,
                 }}
               >
-                <span className="size-2 rounded-full" style={{ backgroundColor: stateColor }} />
-                {stateName}
-                {states.length > 0 && <ChevronDown className="size-3 opacity-75" />}
+                <span className="size-1.5 flex-shrink-0 rounded-full" style={{ backgroundColor: stateColor }} />
+                <span className="truncate">{stateName}</span>
+                {states.length > 0 && <ChevronDown className="size-3 flex-shrink-0 opacity-75" />}
               </button>
 
               {stateDropdownOpen && states.length > 0 && (
@@ -411,35 +436,37 @@ export function CanvasNode({
 
             {/* Priority */}
             <span
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-secondary"
+              className="inline-flex flex-shrink-0 items-center gap-1 text-[11px] font-medium text-secondary"
               title={`Priority: ${priorityMeta.label}`}
             >
               <PriorityIcon priority={priority} />
-              <span className="capitalize">{priority === "none" ? "No priority" : priority}</span>
+              {!isNarrow && <span className="capitalize">{priority === "none" ? "No priority" : priority}</span>}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {issue?.target_date && (
-              <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-secondary">
-                <Calendar className="size-2.5" />
-                {issue.target_date}
-              </span>
-            )}
-            {issue?.assignees && issue.assignees.length > 0 && (
-              <div className="flex -space-x-1.5">
-                {issue.assignees.slice(0, 3).map((assignee) => (
-                  <span
-                    key={assignee.id}
-                    title={assignee.display_name}
-                    className="border-surface-1 flex size-5 items-center justify-center rounded-full border border-white bg-accent-primary text-[9px] font-bold text-white"
-                  >
-                    {(assignee.display_name || "?").slice(0, 1).toUpperCase()}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
+          {!isCompact && (
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              {issue?.target_date && (
+                <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+                  <Calendar className="size-2.5" />
+                  {issue.target_date}
+                </span>
+              )}
+              {issue?.assignees && issue.assignees.length > 0 && (
+                <div className="flex -space-x-1.5">
+                  {issue.assignees.slice(0, 3).map((assignee) => (
+                    <span
+                      key={assignee.id}
+                      title={assignee.display_name}
+                      className="border-surface-1 flex size-5 items-center justify-center rounded-full border bg-accent-primary text-[9px] font-bold text-on-color"
+                    >
+                      {(assignee.display_name || "?").slice(0, 1).toUpperCase()}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
