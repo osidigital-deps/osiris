@@ -134,6 +134,20 @@ def test_board_ticket_linking_creation_and_update(mcp, calls):
     assert calls[-1][0] == "PATCH" and calls[-1][1].endswith(f"/workspaces/{WS}/boards/issues/{ISSUE_ID}/")
     assert calls[-1][3] == {"priority": "urgent"}
 
+    call(
+        mcp,
+        {
+            "action": "generate_architecture",
+            "board_id": BOARD_ID,
+            "prompt": "AWS Serverless RAG with API Gateway, Lambda, Bedrock, and OpenSearch",
+            "direction": "LR",
+            "render_style": "sketch",
+        },
+    )
+    assert calls[-1][0] == "POST" and calls[-1][1].endswith(f"/workspaces/{WS}/boards/{BOARD_ID}/generate-architecture/")
+    assert calls[-1][3]["direction"] == "LR"
+    assert calls[-1][3]["render_style"] == "sketch"
+
 
 def test_board_validation_guards(mcp, calls):
     assert "board_id" in str(call(mcp, {"action": "retrieve"}))

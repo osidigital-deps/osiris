@@ -5,6 +5,7 @@
  */
 
 import type { IBoardCanvasData } from "./types";
+import { parseDiagramCode } from "./canvas/arch-dsl";
 
 export interface IBoardTemplate {
   key: string;
@@ -28,6 +29,113 @@ export const BOARD_TEMPLATES: IBoardTemplate[] = [
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     }),
+  },
+  {
+    key: "aws-genai-rag",
+    name: "AWS Serverless GenAI / RAG",
+    description: "Eraser & Lucidchart cloud architecture with CloudFront, API Gateway, Lambda, Bedrock & Vector DB",
+    category: "Architecture",
+    iconColor: "#0D9488",
+    createData: () => {
+      const parsed = parseDiagramCode(`direction LR
+client [icon: client-web, label: "Web App", sub: "React SPA"]
+group "Edge & Auth" {
+  cf [icon: aws-cloudfront, label: "CloudFront + WAF", sub: "Global CDN"]
+  cognito [icon: aws-cognito, label: "Amazon Cognito", sub: "OIDC / JWT"]
+}
+group "AWS Serverless Compute" {
+  apigw [icon: aws-apigw, label: "API Gateway", sub: "REST / SSE"]
+  orchestrator [icon: aws-lambda, label: "RAG Orchestrator", sub: "AWS Lambda"]
+}
+group "GenAI & Knowledge Layer" {
+  bedrock [icon: aws-bedrock, label: "Amazon Bedrock", sub: "Claude Sonnet 4.5"]
+  vectordb [icon: vector-db, label: "Vector Index", sub: "OpenSearch / pgvector"]
+  s3 [icon: aws-s3, label: "Document Lake", sub: "Amazon S3"]
+}
+client > cf: HTTPS
+client -.-> cognito: Sign In
+cf > apigw: JWT Request
+apigw > orchestrator: Invoke
+orchestrator > vectordb: Top-K Search
+orchestrator > bedrock: Converse API
+s3 -.-> vectordb: Embed & Index`);
+      return {
+        version: 1,
+        renderStyle: "clean",
+        viewport: { x: 40, y: 40, zoom: 0.72 },
+        nodes: parsed.nodes,
+        edges: parsed.edges,
+      };
+    },
+  },
+  {
+    key: "microservices-event",
+    name: "Microservices & Event Bus",
+    description: "Multi-tier cloud architecture with ALB, ECS services, Kafka stream, PostgreSQL & Redis",
+    category: "Architecture",
+    iconColor: "#EA580C",
+    createData: () => {
+      const parsed = parseDiagramCode(`direction LR
+users [icon: client-web, label: "Web & Mobile", sub: "Client Apps"]
+group "Ingress" {
+  alb [icon: aws-alb, label: "Load Balancer", sub: "ALB + WAF"]
+}
+group "VPC Application Tier" {
+  auth [icon: auth-shield, label: "Auth Service", sub: "OAuth2 / RBAC"]
+  orders [icon: aws-ecs, label: "Orders API", sub: "ECS Fargate"]
+  worker [icon: worker, label: "Async Worker", sub: "Event Consumer"]
+}
+group "Data & Messaging" {
+  kafka [icon: kafka, label: "Kafka Cluster", sub: "Event Stream"]
+  pg [icon: aws-rds, label: "PostgreSQL", sub: "Aurora Multi-AZ"]
+  redis [icon: redis, label: "Redis Cache", sub: "Sessions"]
+}
+users > alb: HTTPS
+alb > orders: Route
+orders -.-> auth: Verify JWT
+orders > pg: SQL
+orders > redis: Cache
+orders -.-> kafka: OrderCreated
+kafka -.-> worker: Consume
+worker > pg: Persist`);
+      return {
+        version: 1,
+        renderStyle: "clean",
+        viewport: { x: 40, y: 40, zoom: 0.68 },
+        nodes: parsed.nodes,
+        edges: parsed.edges,
+      };
+    },
+  },
+  {
+    key: "excalidraw-system-sketch",
+    name: "Excalidraw System Sketch",
+    description: "Hand-drawn Excalidraw-style architecture whiteboard ready for rapid technical design",
+    category: "Architecture",
+    iconColor: "#7C3AED",
+    createData: () => {
+      const parsed = parseDiagramCode(`direction LR
+team [icon: users, label: "Engineering Team", sub: "Design Review"]
+group "Agentic Platform" {
+  web [icon: client-web, label: "Workspace UI", sub: "Plane Boards"]
+  api [icon: api-server, label: "Core API", sub: "Django + REST"]
+  mcp [icon: mcp-server, label: "MCP Server", sub: "Tool Protocol"]
+  llm [icon: llm-agent, label: "AI Agent", sub: "Claude Sonnet"]
+}
+db [icon: postgres, label: "PostgreSQL", sub: "Primary Store"]
+team > web: Collaborate
+web > api: REST / WS
+llm > mcp: Tool Calls
+mcp > api: API v1
+api > db: Read / Write`);
+      return {
+        version: 1,
+        renderStyle: "sketch",
+        viewport: { x: 40, y: 60, zoom: 0.76 },
+        nodes: parsed.nodes,
+        edges: parsed.edges,
+      };
+    },
   },
   {
     key: "retrospective",

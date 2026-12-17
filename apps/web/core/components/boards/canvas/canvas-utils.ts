@@ -445,6 +445,65 @@ export function exportBoardToSvg(
     );
   }
 
+  for (const n of nodes) {
+    if (n.type !== "arch") continue;
+    const accent = n.accentColor || n.stroke || "#3B82F6";
+    const safeLabel = (n.label || "Service").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const safeSub = (n.sublabel || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const safeProv = (n.badge || n.provider || "").toUpperCase();
+    parts.push(
+      `<g>`,
+      `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="12" fill="${n.fill || "#FFFFFF"}" stroke="${accent}" stroke-width="1.6" />`,
+      `<rect x="${n.x}" y="${n.y}" width="5" height="${n.height}" rx="2" fill="${accent}" />`,
+      `<text x="${n.x + 18}" y="${n.y + 34}" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#0F172A">${safeLabel}</text>`,
+      safeSub
+        ? `<text x="${n.x + 18}" y="${n.y + 54}" font-family="Inter, sans-serif" font-size="11" fill="#64748B">${safeSub}</text>`
+        : "",
+      safeProv
+        ? `<text x="${n.x + n.width - 12}" y="${n.y + 22}" text-anchor="end" font-family="Inter, sans-serif" font-size="9" font-weight="700" fill="${accent}">${safeProv}</text>`
+        : "",
+      `</g>`
+    );
+  }
+
   parts.push("</svg>");
   return parts.join("\n");
+}
+
+/** Rasterize exported board SVG onto a 2x HiDPI canvas and download a sharp PNG image. */
+export async function exportBoardToPng(nodes: TBoardNode[], edges: IBoardEdge[], filename: string): Promise<void> {
+  const svgMarkup = exportBoardToSvg(nodes, edges);
+  const viewBoxMatch = svgMarkup.match(/viewBox="([^"]+)"/);
+  const parts = (viewBoxMatch?.[1] || "0 0 1200 800").split(/\s+/).map(Number);
+  const w = Math.max(400, Math.min(4096, Math.round(parts[2] || 1200)));
+  const h = Math.max(300, Math.min(4096, Math.round(parts[3] || 800)));
+
+  const svgBlob = new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(svgBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.addEventListener("load", () => resolve(el));
+      el.addEventListener("error", () => reject(new Error("Could not render PNG")));
+      el.src = url;
+    });
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = w * scale;
+    canvas.height = h * scale;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas context unavailable");
+    ctx.scale(scale, scale);
+    ctx.fillStyle = "#F8FAFC";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const pngUrl = canvas.toDataURL("image/png");
+    const link = document.createElement("a");
+    link.href = pngUrl;
+    link.download = filename;
+    link.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }

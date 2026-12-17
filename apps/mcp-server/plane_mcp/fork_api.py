@@ -215,6 +215,11 @@ class ForkApi(BaseResource):
     ) -> dict[str, Any]:
         return self._patch(f"{workspace_slug}/boards/issues/{issue_id}", data)
 
+    def generate_board_architecture(
+        self, workspace_slug: str, board_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._post(f"{workspace_slug}/boards/{board_id}/generate-architecture", data)
+
     # ---- Whisper Flow meetings (recording, transcript, AI summary, action-items-to-tickets) --------------------
     def list_meetings(
         self,

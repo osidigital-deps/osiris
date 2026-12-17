@@ -16,6 +16,79 @@ export function TemplatePreview({ templateKey }: { templateKey: string }) {
           </div>
         </div>
       );
+    case "aws-genai-rag":
+      return (
+        <svg viewBox="0 0 180 104" className="h-full w-full" fill="none">
+          <rect width="180" height="104" fill="#F8FAFC" />
+          <rect x="8" y="38" width="24" height="22" rx="4" fill="#FFFFFF" stroke="#2563EB" strokeWidth="1.2" />
+          <rect x="40" y="14" width="44" height="76" rx="5" fill="#EFF6FF" stroke="#60A5FA" strokeDasharray="3 2" />
+          <rect x="46" y="24" width="32" height="18" rx="3" fill="#FFFFFF" stroke="#7C3AED" strokeWidth="1.2" />
+          <rect x="46" y="58" width="32" height="18" rx="3" fill="#FFFFFF" stroke="#EA580C" strokeWidth="1.2" />
+          <rect x="94" y="14" width="78" height="76" rx="5" fill="#F0FDFA" stroke="#2DD4BF" strokeDasharray="3 2" />
+          <rect x="102" y="22" width="62" height="18" rx="3" fill="#FFFFFF" stroke="#0D9488" strokeWidth="1.2" />
+          <rect x="102" y="46" width="62" height="16" rx="3" fill="#FFFFFF" stroke="#0D9488" strokeWidth="1.2" />
+          <rect x="102" y="68" width="62" height="16" rx="3" fill="#FFFFFF" stroke="#16A34A" strokeWidth="1.2" />
+          <path d="M32 49 H46 M78 33 H102 M78 67 H94 V54 H102" stroke="#475569" strokeWidth="1.2" />
+        </svg>
+      );
+    case "microservices-event":
+      return (
+        <svg viewBox="0 0 180 104" className="h-full w-full" fill="none">
+          <rect width="180" height="104" fill="#F8FAFC" />
+          <rect x="10" y="40" width="24" height="22" rx="4" fill="#FFFFFF" stroke="#7C3AED" strokeWidth="1.2" />
+          <rect x="44" y="14" width="58" height="76" rx="5" fill="#FFF7ED" stroke="#FB923C" strokeDasharray="3 2" />
+          <rect x="50" y="22" width="46" height="16" rx="3" fill="#FFFFFF" stroke="#EA580C" strokeWidth="1.2" />
+          <rect x="50" y="44" width="46" height="16" rx="3" fill="#FFFFFF" stroke="#4F46E5" strokeWidth="1.2" />
+          <rect x="50" y="66" width="46" height="16" rx="3" fill="#FFFFFF" stroke="#D97706" strokeWidth="1.2" />
+          <rect x="112" y="14" width="58" height="76" rx="5" fill="#F0FDF4" stroke="#4ADE80" strokeDasharray="3 2" />
+          <rect x="118" y="24" width="46" height="16" rx="3" fill="#FFFFFF" stroke="#0F172A" strokeWidth="1.2" />
+          <rect x="118" y="48" width="46" height="16" rx="3" fill="#FFFFFF" stroke="#2563EB" strokeWidth="1.2" />
+          <rect x="118" y="70" width="46" height="14" rx="3" fill="#FFFFFF" stroke="#DC2626" strokeWidth="1.2" />
+          <path d="M34 51 H50 M96 30 H118 M96 52 H118 M96 74 H118" stroke="#64748B" strokeWidth="1.2" />
+        </svg>
+      );
+    case "excalidraw-system-sketch":
+      return (
+        <svg viewBox="0 0 180 104" className="h-full w-full" fill="none">
+          <rect width="180" height="104" fill="#FAF8F5" />
+          <path
+            d="M16 40 Q32 38 48 41 Q49 52 47 64 Q31 66 15 63 Q14 52 16 40 Z"
+            fill="#FFFFFF"
+            stroke="#475569"
+            strokeWidth="1.4"
+          />
+          <path
+            d="M62 16 Q104 14 142 17 Q144 52 141 88 Q102 90 61 87 Q59 52 62 16 Z"
+            fill="#F5F3FF"
+            stroke="#8B5CF6"
+            strokeWidth="1.3"
+            strokeDasharray="4 3"
+          />
+          <path
+            d="M72 28 Q102 26 130 29 Q131 38 129 48 Q101 50 71 47 Z"
+            fill="#FFFFFF"
+            stroke="#7C3AED"
+            strokeWidth="1.4"
+          />
+          <path
+            d="M72 58 Q102 56 130 59 Q131 68 129 78 Q101 80 71 77 Z"
+            fill="#FFFFFF"
+            stroke="#0D9488"
+            strokeWidth="1.4"
+          />
+          <path
+            d="M150 40 Q162 39 172 41 Q173 52 171 64 Q161 65 149 63 Z"
+            fill="#FFFFFF"
+            stroke="#2563EB"
+            strokeWidth="1.4"
+          />
+          <path
+            d="M48 52 Q60 50 72 38 M130 38 Q140 46 150 52 M130 68 Q140 60 150 52"
+            stroke="#334155"
+            strokeWidth="1.3"
+          />
+        </svg>
+      );
     case "retrospective":
       return (
         <svg viewBox="0 0 180 104" className="h-full w-full" fill="none">

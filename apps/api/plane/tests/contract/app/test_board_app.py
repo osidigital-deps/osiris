@@ -216,3 +216,44 @@ class TestBoardAPI:
         assert conv_res.data["placed_nodes"][0]["id"] == "note-1"
         assert conv_res.data["placed_nodes"][0]["type"] == "ticket"
         assert Issue.objects.filter(name="Converted from sticky note").exists()
+
+    @pytest.mark.django_db
+    def test_board_generate_architecture_and_arch_nodes(self, session_client, workspace_setup, monkeypatch):
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
+
+        list_url = reverse("workspace-boards", kwargs={"slug": ws.slug})
+        board_res = session_client.post(
+            list_url,
+            {"name": "Cloud Architecture Studio", "project_id": str(proj.id)},
+            format="json",
+        )
+        assert board_res.status_code == status.HTTP_201_CREATED
+        board_id = board_res.data["id"]
+
+        gen_url = reverse("workspace-board-generate-architecture", kwargs={"slug": ws.slug, "pk": board_id})
+        gen_res = session_client.post(
+            gen_url,
+            {
+                "prompt": "AWS Serverless RAG architecture with API Gateway, Lambda, Bedrock, OpenSearch, and S3",
+                "direction": "LR",
+                "replace": True,
+                "apply": True,
+                "render_style": "sketch",
+            },
+            format="json",
+        )
+        assert gen_res.status_code == status.HTTP_200_OK
+        assert gen_res.data["applied"] is True
+        assert "eraser_dsl" in gen_res.data
+        assert "group " in gen_res.data["eraser_dsl"]
+        arch_nodes = [n for n in gen_res.data["nodes"] if n.get("type") == "arch"]
+        assert len(arch_nodes) >= 5
+        assert len(gen_res.data["edges"]) >= 4
+
+        board = Board.objects.get(pk=board_id)
+        assert board.data.get("renderStyle") == "sketch"
+        assert len(board.data.get("nodes") or []) == len(gen_res.data["nodes"])

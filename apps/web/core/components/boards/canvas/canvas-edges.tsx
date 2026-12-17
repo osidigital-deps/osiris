@@ -5,7 +5,8 @@
  */
 
 import { useState } from "react";
-import type { IBoardEdge, IBoardPoint, TAnchorSide, TBoardNode } from "../types";
+import type { IBoardEdge, IBoardPoint, TAnchorSide, TBoardNode, TBoardRenderStyle, TConnectorCurve } from "../types";
+import type { IAlignmentGuide } from "./arch-dsl";
 import { buildEdgePath, resolveEdgeEndpoints } from "./canvas-utils";
 
 interface DraftEdge {
@@ -20,6 +21,9 @@ interface CanvasEdgesProps {
   edges: IBoardEdge[];
   selectedEdgeId: string | null;
   draftEdge: DraftEdge | null;
+  defaultCurve?: TConnectorCurve;
+  renderStyle?: TBoardRenderStyle;
+  guides?: IAlignmentGuide[];
   onSelectEdge: (edgeId: string, e: React.MouseEvent) => void;
   onUpdateEdgeLabel: (edgeId: string, label: string) => void;
 }
@@ -29,11 +33,15 @@ export function CanvasEdges({
   edges,
   selectedEdgeId,
   draftEdge,
+  defaultCurve = "elbow",
+  renderStyle = "clean",
+  guides = [],
   onSelectEdge,
   onUpdateEdgeLabel,
 }: CanvasEdgesProps) {
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const isSketch = renderStyle === "sketch";
 
   return (
     <svg className="pointer-events-none absolute inset-0 overflow-visible" style={{ width: 1, height: 1 }}>
@@ -131,6 +139,7 @@ export function CanvasEdges({
               strokeWidth={edge.strokeWidth || 2}
               strokeDasharray={dash}
               strokeLinecap="round"
+              strokeLinejoin="round"
               markerEnd={edge.endArrow ? `url(#arrow-end-${edge.id})` : undefined}
               markerStart={edge.startArrow ? `url(#arrow-start-${edge.id})` : undefined}
               onMouseDown={(e) => {
@@ -142,6 +151,18 @@ export function CanvasEdges({
                 setEditingEdgeId(edge.id);
               }}
             />
+            {isSketch && (
+              <path
+                d={path}
+                fill="none"
+                stroke={strokeColor}
+                strokeOpacity={0.35}
+                strokeWidth={Math.max(1, (edge.strokeWidth || 2) - 0.6)}
+                strokeDasharray={dash}
+                strokeLinecap="round"
+                transform="translate(1.2, 1.1)"
+              />
+            )}
             {/* Endpoint indicators when selected */}
             {isSelected && (
               <>
@@ -205,7 +226,7 @@ export function CanvasEdges({
       {/* Live draft connector while dragging from an anchor or using connector tool */}
       {draftEdge && (
         <path
-          d={buildEdgePath(draftEdge.fromPoint, draftEdge.toPoint, "curved", draftEdge.fromAnchor).path}
+          d={buildEdgePath(draftEdge.fromPoint, draftEdge.toPoint, defaultCurve, draftEdge.fromAnchor).path}
           fill="none"
           stroke="#3B82F6"
           strokeWidth={2}
@@ -214,6 +235,20 @@ export function CanvasEdges({
           markerEnd="url(#arrow-draft)"
         />
       )}
+
+      {/* Lucidchart / Figma smart alignment guides while dragging */}
+      {guides.map((g) => (
+        <line
+          key={`${g.orientation}-${g.position}`}
+          x1={g.orientation === "v" ? g.position : g.start}
+          y1={g.orientation === "h" ? g.position : g.start}
+          x2={g.orientation === "v" ? g.position : g.end}
+          y2={g.orientation === "h" ? g.position : g.end}
+          stroke="#EC4899"
+          strokeWidth={1.25}
+          strokeDasharray="4 4"
+        />
+      ))}
     </svg>
   );
 }

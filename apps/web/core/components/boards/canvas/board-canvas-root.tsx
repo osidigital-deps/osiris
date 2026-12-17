@@ -11,21 +11,27 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowUpToLine,
+  Boxes,
   Check,
+  Code2,
   Copy,
   Download,
   Frame,
   Grid,
   HelpCircle,
+  Image as ImageIcon,
+  LayoutGrid,
   Loader2,
   Lock,
   Map as MapIcon,
   Maximize2,
   Mic,
   Minus,
+  Pencil,
   Plus,
   RefreshCw,
   Shapes,
+  Sparkles,
   Star,
   StickyNote,
   Ticket,
@@ -39,6 +45,7 @@ import { cn } from "@plane/utils";
 import { boardService } from "@/services/board.service";
 // types
 import type {
+  IArchNode,
   IBoardCanvasData,
   IBoardDetail,
   IBoardEdge,
@@ -46,13 +53,21 @@ import type {
   IBoardPoint,
   IBoardProjectStateOption,
   IBoardViewport,
+  IFrameNode,
   ITicketNode,
   TAnchorSide,
   TBoardNode,
+  TBoardRenderStyle,
   TBoardTool,
+  TConnectorCurve,
   TPenStyle,
   TShapeKind,
+  TStrokeStyle,
 } from "../types";
+import { autoLayoutArchitecture, computeAlignmentGuides } from "./arch-dsl";
+import type { IAlignmentGuide } from "./arch-dsl";
+import type { IArchGroupPreset, IArchIconSpec } from "./arch-icons";
+import { ArchCodeAiDrawer, ArchLibraryDrawer } from "./arch-studio-panels";
 import { CanvasEdges } from "./canvas-edges";
 import { CanvasMinimap } from "./canvas-minimap";
 import { CanvasNode } from "./canvas-node";
@@ -63,6 +78,7 @@ import {
   buildVariableWidthStrokePath,
   clampZoom,
   computeFitViewport,
+  exportBoardToPng,
   exportBoardToSvg,
   findClosestAnchor,
   generateId,
@@ -178,6 +194,16 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   const [spacePressed, setSpacePressed] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
+  // Architecture Studio (Eraser / Lucidchart / Excalidraw) state
+  const [renderStyle, setRenderStyle] = useState<TBoardRenderStyle>("clean");
+  const [archLibraryOpen, setArchLibraryOpen] = useState(false);
+  const [codeAiOpen, setCodeAiOpen] = useState(false);
+  const [isGeneratingArch, setIsGeneratingArch] = useState(false);
+  const [defaultEdgeCurve, setDefaultEdgeCurve] = useState<TConnectorCurve>("elbow");
+  const [defaultEdgeStrokeStyle, setDefaultEdgeStrokeStyle] = useState<TStrokeStyle>("solid");
+  const [alignmentGuides, setAlignmentGuides] = useState<IAlignmentGuide[]>([]);
+  const archDropOffsetRef = useRef(0);
+
   // Ticket modal & sticky-to-ticket conversion
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [ticketModalTab, setTicketModalTab] = useState<"link" | "create">("link");
@@ -207,12 +233,14 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   const viewportRef = useRef(viewport);
+  const renderStyleRef = useRef(renderStyle);
   const hydratedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
   nodesRef.current = nodes;
   edgesRef.current = edges;
   viewportRef.current = viewport;
+  renderStyleRef.current = renderStyle;
 
   // Measure container (must re-run after isLoading flips to false so containerRef.current exists)
   useEffect(() => {
@@ -241,6 +269,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         const loadedEdges = Array.isArray(res.data?.edges) ? res.data.edges : [];
         setNodes(loadedNodes);
         setEdges(loadedEdges);
+        setRenderStyle(res.data?.renderStyle === "sketch" ? "sketch" : "clean");
         setLinkedIssues(res.linked_issues || {});
         setProjectStates(res.project_states || {});
         if (res.data?.viewport && typeof res.data.viewport.zoom === "number") {
@@ -297,6 +326,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
         nodes: nodesRef.current,
         edges: edgesRef.current,
         viewport: viewportRef.current,
+        renderStyle: renderStyleRef.current,
       });
     }, 850);
   }, [persistCanvas]);
@@ -1060,13 +1090,35 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           cur.moved = true;
         }
         if (!cur.moved) return;
+
+        // Smart Lucidchart/Figma alignment snapping when dragging a single non-frame node
+        let snapDx = dx;
+        let snapDy = dy;
+        let nextGuides: IAlignmentGuide[] = [];
+        if (cur.initialPositions.size === 1 && !snapToGrid) {
+          const [[draggedId, origPos]] = Array.from(cur.initialPositions.entries());
+          const draggedNode = nodesRef.current.find((n) => n.id === draggedId);
+          if (draggedNode && draggedNode.type !== "frame" && draggedNode.type !== "draw") {
+            const others = nodesRef.current.filter((n) => n.id !== draggedId);
+            const snapped = computeAlignmentGuides(
+              { x: origPos.x + dx, y: origPos.y + dy, width: draggedNode.width, height: draggedNode.height },
+              others,
+              6
+            );
+            snapDx = snapped.x - origPos.x;
+            snapDy = snapped.y - origPos.y;
+            nextGuides = snapped.guides;
+          }
+        }
+        setAlignmentGuides(nextGuides);
+
         const nextNodes = nodesRef.current.map((n) => {
           const orig = cur.initialPositions.get(n.id);
           if (!orig) return n;
           return {
             ...n,
-            x: snapValue(orig.x + dx, snapToGrid),
-            y: snapValue(orig.y + dy, snapToGrid),
+            x: snapValue(orig.x + snapDx, snapToGrid),
+            y: snapValue(orig.y + snapDy, snapToGrid),
           };
         });
         setNodes(nextNodes);
@@ -1088,17 +1140,21 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
             ? 210
             : targetNode?.type === "frame"
               ? 180
-              : targetNode?.type === "sticky"
-                ? 100
-                : 80;
+              : targetNode?.type === "arch"
+                ? 140
+                : targetNode?.type === "sticky"
+                  ? 100
+                  : 80;
         const minH =
           targetNode?.type === "ticket"
             ? 92
             : targetNode?.type === "frame"
               ? 120
-              : targetNode?.type === "sticky"
-                ? 80
-                : 44;
+              : targetNode?.type === "arch"
+                ? 58
+                : targetNode?.type === "sticky"
+                  ? 80
+                  : 44;
 
         if (cur.handle.includes("e")) nw = Math.max(minW, r.width + dx);
         if (cur.handle.includes("s")) nh = Math.max(minH, r.height + dy);
@@ -1175,8 +1231,9 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
       const cur = interactionRef.current;
       if (cur.kind === "idle" || cur.pointerId !== e.pointerId) return;
 
-      if (cur.kind === "drag" && cur.moved) {
-        scheduleSave();
+      if (cur.kind === "drag") {
+        setAlignmentGuides([]);
+        if (cur.moved) scheduleSave();
       } else if (cur.kind === "resize") {
         scheduleSave();
       } else if (cur.kind === "marquee") {
@@ -1211,10 +1268,10 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
             toNodeId: targetNode?.id,
             toAnchor: targetNode ? findClosestAnchor(targetNode, cur.toPoint) : undefined,
             toPoint: targetNode ? undefined : cur.toPoint,
-            color: "#475569",
+            color: defaultEdgeStrokeStyle === "dashed" ? "#64748B" : "#334155",
             strokeWidth: 2,
-            strokeStyle: "solid",
-            curve: "curved",
+            strokeStyle: defaultEdgeStrokeStyle,
+            curve: defaultEdgeCurve,
             endArrow: true,
           };
           commitChange(nodesRef.current, [...edgesRef.current, newEdge]);
@@ -1265,19 +1322,167 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
     };
-  }, [snapToGrid, activePenColor, activePenWidth, maxZIndex, pushHistory, scheduleSave, commitChange, eraseAtPoint]);
+  }, [
+    snapToGrid,
+    activePenColor,
+    activePenWidth,
+    defaultEdgeCurve,
+    defaultEdgeStrokeStyle,
+    maxZIndex,
+    pushHistory,
+    scheduleSave,
+    commitChange,
+    eraseAtPoint,
+  ]);
 
   // Text editing inside nodes
   const handleChangeNodeText = (nodeId: string, value: string) => {
     const nextNodes = nodesRef.current.map((n) => {
       if (n.id !== nodeId) return n;
       if (n.type === "frame") return { ...n, title: value };
+      if (n.type === "arch") return { ...n, label: value };
       if (n.type === "sticky" || n.type === "shape" || n.type === "text") return { ...n, text: value };
       return n;
     });
     setNodes(nextNodes);
     nodesRef.current = nextNodes;
     scheduleSave();
+  };
+
+  const handleChangeNodeSublabel = (nodeId: string, sublabel: string) => {
+    const nextNodes = nodesRef.current.map((n) => (n.id === nodeId && n.type === "arch" ? { ...n, sublabel } : n));
+    setNodes(nextNodes);
+    nodesRef.current = nextNodes;
+    scheduleSave();
+  };
+
+  // Architecture Studio: Place cloud/system icon node from Library Drawer
+  const handlePlaceArchNode = (spec: IArchIconSpec) => {
+    const center = getDropCenter();
+    const step = (archDropOffsetRef.current++ % 6) * 24;
+    const node: IArchNode = {
+      id: generateId("arch"),
+      type: "arch",
+      x: Math.round(center.x - 102 + step),
+      y: Math.round(center.y - 42 + step),
+      width: 204,
+      height: 84,
+      iconKey: spec.key,
+      label: spec.label,
+      sublabel: spec.sublabel,
+      provider: spec.provider,
+      accentColor: spec.accent,
+      fill: "#FFFFFF",
+      stroke: spec.accent,
+      zIndex: maxZIndex + 1,
+    };
+    commitChange([...nodesRef.current, node], edgesRef.current);
+    setSelectedNodeIds(new Set([node.id]));
+    setSelectedEdgeId(null);
+    setActiveTool("select");
+  };
+
+  const handlePlaceGroupPreset = (preset: IArchGroupPreset) => {
+    const center = getDropCenter();
+    const frame: IFrameNode = {
+      id: generateId("frame"),
+      type: "frame",
+      x: Math.round(center.x - preset.width / 2),
+      y: Math.round(center.y - preset.height / 2),
+      width: preset.width,
+      height: preset.height,
+      title: preset.title,
+      fill: preset.fill,
+      stroke: preset.stroke,
+      strokeStyle: preset.strokeStyle,
+      zIndex: 0,
+    };
+    commitChange([frame, ...nodesRef.current], edgesRef.current);
+    setSelectedNodeIds(new Set([frame.id]));
+    setSelectedEdgeId(null);
+    setActiveTool("select");
+  };
+
+  const handleAutoLayout = (direction: "LR" | "TB" = "LR") => {
+    if (nodesRef.current.length === 0) return;
+    const laidOut = autoLayoutArchitecture(nodesRef.current, edgesRef.current, direction);
+    commitChange(laidOut.nodes, laidOut.edges);
+    if (containerRef.current) {
+      setViewport(
+        computeFitViewport(laidOut.nodes, containerRef.current.clientWidth, containerRef.current.clientHeight)
+      );
+    }
+    setToast({
+      type: TOAST_TYPE.SUCCESS,
+      title: "Architecture auto-laid out",
+      message: direction === "LR" ? "Arranged cleanly left to right." : "Arranged cleanly top to bottom.",
+    });
+  };
+
+  const handleApplyParsedDiagram = (parsedNodes: TBoardNode[], parsedEdges: IBoardEdge[], replace: boolean) => {
+    if (parsedNodes.length === 0) {
+      setToast({ type: TOAST_TYPE.WARNING, title: "No nodes found in diagram code" });
+      return;
+    }
+    const baseNodes = replace ? [] : nodesRef.current;
+    const baseEdges = replace ? [] : edgesRef.current;
+    const offsetY = !replace && baseNodes.length > 0 ? Math.max(...baseNodes.map((n) => n.y + n.height)) + 100 : 0;
+    const shifted = parsedNodes.map((n) => ({ ...n, y: Math.round(n.y + offsetY) }));
+    const nextNodes = [...baseNodes, ...shifted];
+    const nextEdges = [...baseEdges, ...parsedEdges];
+    commitChange(nextNodes, nextEdges);
+    if (containerRef.current) {
+      setViewport(computeFitViewport(nextNodes, containerRef.current.clientWidth, containerRef.current.clientHeight));
+    }
+    setToast({
+      type: TOAST_TYPE.SUCCESS,
+      title: "Diagram applied to canvas",
+      message: `Placed ${parsedNodes.length} elements and ${parsedEdges.length} connectors.`,
+    });
+  };
+
+  const handleGenerateArchitecture = async (
+    prompt: string,
+    direction: "LR" | "TB",
+    replace: boolean
+  ): Promise<string | null> => {
+    setIsGeneratingArch(true);
+    try {
+      const res = await boardService.generateArchitecture(workspaceSlug, boardId, {
+        prompt,
+        direction,
+        replace,
+        apply: false,
+      });
+      handleApplyParsedDiagram(res.nodes, res.edges, replace);
+      setToast({
+        type: TOAST_TYPE.SUCCESS,
+        title: `Generated "${res.title}"`,
+        message: `Designed via ${res.model} with Eraser DSL synced.`,
+      });
+      return res.eraser_dsl;
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not generate architecture diagram" });
+      return null;
+    } finally {
+      setIsGeneratingArch(false);
+    }
+  };
+
+  const handleToggleRenderStyle = () => {
+    const next: TBoardRenderStyle = renderStyle === "clean" ? "sketch" : "clean";
+    setRenderStyle(next);
+    renderStyleRef.current = next;
+    scheduleSave();
+  };
+
+  const handleExportPng = async () => {
+    try {
+      const filename = `${(board?.name || "architecture").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`;
+      await exportBoardToPng(nodes, edges, filename);
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not export PNG" });
+    }
   };
 
   // Helper to get default placement point (either right-click point or viewport center)
@@ -1569,6 +1774,9 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           nodes={nodes}
           edges={edges}
           selectedEdgeId={selectedEdgeId}
+          defaultCurve={defaultEdgeCurve}
+          renderStyle={renderStyle}
+          guides={alignmentGuides}
           draftEdge={
             interaction.kind === "connect"
               ? {
@@ -1597,12 +1805,14 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
               isSingleSelected={selectedNodeIds.size === 1 && selectedNodeIds.has(node.id)}
               isEditing={editingNodeId === node.id}
               isConnectorMode={activeTool === "connector" || interaction.kind === "connect"}
+              renderStyle={renderStyle}
               linkedIssue={node.type === "ticket" ? linkedIssues[node.issueId] : undefined}
               projectStates={node.type === "ticket" ? projectStates[node.projectId] : undefined}
               onPointerDown={handleNodePointerDown}
               onStartEdit={(id) => setEditingNodeId(id)}
               onEndEdit={() => setEditingNodeId(null)}
               onChangeText={handleChangeNodeText}
+              onChangeSublabel={handleChangeNodeSublabel}
               onResizePointerDown={handleResizePointerDown}
               onAnchorPointerDown={handleAnchorPointerDown}
               onQuickUpdateIssue={handleQuickUpdateIssue}
@@ -1813,6 +2023,64 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           <Grid className="size-3.5" />
         </button>
 
+        {/* Architecture Studio controls: Library, AI & Code, Clean/Sketch (Excalidraw), Auto-Layout */}
+        <button
+          type="button"
+          title="Open Cloud & Architecture Shape Library (AWS, K8s, Data, AI, Zones)"
+          onClick={() => setArchLibraryOpen((v) => !v)}
+          className={cn(
+            "text-xs inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 font-medium transition-colors",
+            archLibraryOpen ? "bg-accent-subtle text-accent-primary" : "text-primary hover:bg-surface-2"
+          )}
+        >
+          <Boxes className="size-3.5" />
+          <span className="hidden sm:inline">Arch Icons</span>
+        </button>
+
+        <button
+          type="button"
+          title="Open Eraser Diagram-as-Code & Claude AI Architect"
+          onClick={() => setCodeAiOpen((v) => !v)}
+          className={cn(
+            "text-xs inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 font-medium transition-colors",
+            codeAiOpen ? "bg-accent-subtle text-accent-primary" : "text-primary hover:bg-surface-2"
+          )}
+        >
+          <Sparkles className="size-3.5 text-accent-primary" />
+          <span className="hidden sm:inline">AI &amp; Code</span>
+          <Code2 className="hidden size-3 text-tertiary md:inline" />
+        </button>
+
+        <button
+          type="button"
+          title={
+            renderStyle === "sketch"
+              ? "Excalidraw Sketch mode ON (click for Clean Lucidchart/Eraser mode)"
+              : "Clean mode ON (click for Excalidraw Hand-Drawn Sketch mode)"
+          }
+          onClick={handleToggleRenderStyle}
+          className={cn(
+            "text-xs inline-flex h-7 items-center gap-1 rounded-lg px-2 font-medium transition-colors",
+            renderStyle === "sketch"
+              ? "bg-accent-subtle text-accent-primary"
+              : "text-secondary hover:bg-surface-2 hover:text-primary"
+          )}
+        >
+          <Pencil className="size-3.5" />
+          <span className="hidden lg:inline">{renderStyle === "sketch" ? "Sketch" : "Clean"}</span>
+        </button>
+
+        <button
+          type="button"
+          title="Auto-layout architecture cleanly (Left to Right)"
+          onClick={() => handleAutoLayout("LR")}
+          className="flex size-7 items-center justify-center rounded-lg text-secondary hover:bg-surface-2 hover:text-primary"
+        >
+          <LayoutGrid className="size-3.5" />
+        </button>
+
+        <div className="bg-subtle h-4 w-px" />
+
         <button
           type="button"
           title="Record meeting for this board"
@@ -1820,6 +2088,15 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           className="flex size-7 items-center justify-center rounded-lg text-secondary hover:bg-surface-2 hover:text-primary"
         >
           <Mic className="size-3.5" />
+        </button>
+
+        <button
+          type="button"
+          title="Export high-res PNG"
+          onClick={() => void handleExportPng()}
+          className="flex size-7 items-center justify-center rounded-lg text-secondary hover:bg-surface-2 hover:text-primary"
+        >
+          <ImageIcon className="size-3.5" />
         </button>
 
         <button
@@ -1896,6 +2173,33 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           onRedo={handleRedo}
         />
       </div>
+
+      {/* Left Docked Architecture Shape Library Drawer (Miro / Lucidchart pattern) */}
+      {archLibraryOpen && (
+        <ArchLibraryDrawer
+          defaultCurve={defaultEdgeCurve}
+          defaultStrokeStyle={defaultEdgeStrokeStyle}
+          onChangeConnectorDefaults={(curve, style) => {
+            setDefaultEdgeCurve(curve);
+            setDefaultEdgeStrokeStyle(style);
+          }}
+          onPlaceArchNode={handlePlaceArchNode}
+          onPlaceGroupPreset={handlePlaceGroupPreset}
+          onClose={() => setArchLibraryOpen(false)}
+        />
+      )}
+
+      {/* Right Docked Eraser Diagram-as-Code & Claude AI Architect Drawer */}
+      {codeAiOpen && (
+        <ArchCodeAiDrawer
+          nodes={nodes}
+          edges={edges}
+          isGenerating={isGeneratingArch}
+          onGenerateWithAi={handleGenerateArchitecture}
+          onApplyParsedDiagram={handleApplyParsedDiagram}
+          onClose={() => setCodeAiOpen(false)}
+        />
+      )}
 
       {/* Right-Click Miro Context Menu */}
       {contextMenu && (

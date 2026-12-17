@@ -12,6 +12,7 @@ from plane.app.views.board import (
     BoardDetailEndpoint,
     BoardDuplicateEndpoint,
     BoardElementsEndpoint,
+    BoardGenerateArchitectureEndpoint,
     BoardIssueQuickCreateEndpoint,
     BoardIssueQuickUpdateEndpoint,
     BoardIssueSearchEndpoint,
@@ -51,4 +52,8 @@ class BoardIssueQuickCreateAPIEndpoint(ApiKeyAccess, BoardIssueQuickCreateEndpoi
 
 
 class BoardIssueQuickUpdateAPIEndpoint(ApiKeyAccess, BoardIssueQuickUpdateEndpoint):
+    pass
+
+
+class BoardGenerateArchitectureAPIEndpoint(ApiKeyAccess, BoardGenerateArchitectureEndpoint):
     pass

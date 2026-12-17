@@ -8,6 +8,7 @@ from plane.api.views.board import (
     BoardDetailAPIEndpoint,
     BoardDuplicateAPIEndpoint,
     BoardElementsAPIEndpoint,
+    BoardGenerateArchitectureAPIEndpoint,
     BoardIssueQuickCreateAPIEndpoint,
     BoardIssueQuickUpdateAPIEndpoint,
     BoardIssueSearchAPIEndpoint,
@@ -55,5 +56,10 @@ urlpatterns = [
         "workspaces/<str:slug>/boards/<uuid:pk>/tickets/",
         BoardTicketsAPIEndpoint.as_view(),
         name="api-workspace-board-tickets",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/generate-architecture/",
+        BoardGenerateArchitectureAPIEndpoint.as_view(),
+        name="api-workspace-board-generate-architecture",
     ),
 ]

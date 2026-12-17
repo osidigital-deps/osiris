@@ -33,6 +33,8 @@ export type TStrokeStyle = "solid" | "dashed" | "dotted";
 export type TTextAlign = "left" | "center" | "right";
 export type TAnchorSide = "top" | "right" | "bottom" | "left";
 export type TConnectorCurve = "curved" | "straight" | "elbow";
+export type TBoardRenderStyle = "clean" | "sketch";
+export type TArchProvider = "aws" | "gcp" | "azure" | "data" | "infra" | "ai";
 
 export interface IBoardViewport {
   x: number;
@@ -49,7 +51,7 @@ export interface IBoardPoint {
 
 export interface IBoardNodeBase {
   id: string;
-  type: "sticky" | "shape" | "text" | "frame" | "ticket" | "draw";
+  type: "sticky" | "shape" | "text" | "frame" | "ticket" | "draw" | "arch";
   x: number;
   y: number;
   width: number;
@@ -120,7 +122,17 @@ export interface IDrawNode extends IBoardNodeBase {
   penStyle?: TPenStyle;
 }
 
-export type TBoardNode = IStickyNode | IShapeNode | ITextNode | IFrameNode | ITicketNode | IDrawNode;
+export interface IArchNode extends IBoardNodeBase {
+  type: "arch";
+  iconKey: string;
+  label: string;
+  sublabel?: string;
+  provider: TArchProvider;
+  badge?: string;
+  accentColor?: string;
+}
+
+export type TBoardNode = IStickyNode | IShapeNode | ITextNode | IFrameNode | ITicketNode | IDrawNode | IArchNode;
 
 export interface IBoardEdge {
   id: string;
@@ -144,6 +156,7 @@ export interface IBoardCanvasData {
   nodes: TBoardNode[];
   edges: IBoardEdge[];
   viewport?: IBoardViewport;
+  renderStyle?: TBoardRenderStyle;
 }
 
 export interface IBoardThumbnailSummary {

@@ -18,9 +18,13 @@ import {
   Ticket,
 } from "lucide-react";
 import { cn } from "@plane/utils";
-import type { IBoardLinkedIssue, IBoardProjectStateOption, TAnchorSide, TBoardNode } from "../types";
+import type { IBoardLinkedIssue, IBoardProjectStateOption, TAnchorSide, TBoardNode, TBoardRenderStyle } from "../types";
+import { buildSketchRectPath } from "./arch-dsl";
+import { ArchServiceIcon, getArchIconSpec } from "./arch-icons";
 import { buildFreehandPath, buildVariableWidthStrokePath } from "./canvas-utils";
 import { ShapeSvg } from "./shape-renderer";
+
+const SKETCH_FONT = '"Virgil", "Segoe Print", "Bradley Hand", "Chalkboard SE", cursive';
 
 export type TResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
@@ -48,12 +52,14 @@ interface CanvasNodeProps {
   isSingleSelected: boolean;
   isEditing: boolean;
   isConnectorMode: boolean;
+  renderStyle?: TBoardRenderStyle;
   linkedIssue?: IBoardLinkedIssue;
   projectStates?: IBoardProjectStateOption[];
   onPointerDown: (e: React.PointerEvent, node: TBoardNode) => void;
   onStartEdit: (nodeId: string) => void;
   onEndEdit: () => void;
   onChangeText: (nodeId: string, text: string) => void;
+  onChangeSublabel?: (nodeId: string, sublabel: string) => void;
   onResizePointerDown: (e: React.PointerEvent, node: TBoardNode, handle: TResizeHandle) => void;
   onAnchorPointerDown: (e: React.PointerEvent, node: TBoardNode, side: TAnchorSide) => void;
   onQuickUpdateIssue: (issueId: string, patch: { state_id?: string; priority?: string }) => Promise<void>;
@@ -84,12 +90,14 @@ export function CanvasNode({
   isSingleSelected,
   isEditing,
   isConnectorMode,
+  renderStyle = "clean",
   linkedIssue,
   projectStates,
   onPointerDown,
   onStartEdit,
   onEndEdit,
   onChangeText,
+  onChangeSublabel,
   onResizePointerDown,
   onAnchorPointerDown,
   onQuickUpdateIssue,
@@ -110,14 +118,18 @@ export function CanvasNode({
 
   const zIndex = node.type === "frame" ? Math.min(0, node.zIndex ?? 0) : (node.zIndex ?? 2);
   const showAnchors = (isSelected || isConnectorMode) && node.type !== "draw";
+  const isSketch = renderStyle === "sketch";
 
   const renderContent = () => {
     if (node.type === "frame") {
+      const borderColor = isSelected ? "#3B82F6" : node.stroke || "#CBD5E1";
+      const borderStyle = node.strokeStyle === "dashed" ? "dashed" : node.strokeStyle === "dotted" ? "dotted" : "solid";
       return (
         <>
-          {/* Miro-style floating title tab above the frame */}
+          {/* Floating title tab above the frame / cloud group */}
           <div
             className="text-xs absolute -top-7 left-0 flex items-center gap-1.5 rounded-t-md px-1 py-0.5 font-semibold text-secondary select-none"
+            style={isSketch ? { fontFamily: SKETCH_FONT, fontSize: 14 } : undefined}
             onDoubleClick={(e) => {
               e.stopPropagation();
               if (!node.locked) onStartEdit(node.id);
@@ -139,15 +151,151 @@ export function CanvasNode({
               <span>{node.title || "Frame"}</span>
             )}
           </div>
-          <div
-            className="h-full w-full rounded-xl border-[1.5px] transition-shadow"
-            style={{
-              backgroundColor: node.fill || "rgba(255,255,255,0.75)",
-              borderColor: isSelected ? "#3B82F6" : node.stroke || "#CBD5E1",
-              opacity: node.opacity ?? 1,
-            }}
-          />
+          {isSketch ? (
+            <div className="relative h-full w-full" style={{ opacity: node.opacity ?? 1 }}>
+              <svg
+                width={node.width}
+                height={node.height}
+                viewBox={`0 0 ${node.width} ${node.height}`}
+                className="pointer-events-none absolute inset-0 overflow-visible"
+              >
+                <path
+                  d={buildSketchRectPath(node.id, node.width, node.height, 14, 0)}
+                  fill={node.fill || "rgba(255,255,255,0.75)"}
+                  stroke={borderColor}
+                  strokeWidth={1.8}
+                  strokeDasharray={borderStyle === "dashed" ? "8 6" : undefined}
+                />
+                <path
+                  d={buildSketchRectPath(node.id, node.width, node.height, 14, 1)}
+                  fill="none"
+                  stroke={borderColor}
+                  strokeOpacity={0.55}
+                  strokeWidth={1.2}
+                  strokeDasharray={borderStyle === "dashed" ? "8 6" : undefined}
+                />
+              </svg>
+            </div>
+          ) : (
+            <div
+              className="h-full w-full rounded-xl border-[1.5px] transition-shadow"
+              style={{
+                backgroundColor: node.fill || "rgba(255,255,255,0.75)",
+                borderColor,
+                borderStyle,
+                opacity: node.opacity ?? 1,
+              }}
+            />
+          )}
         </>
+      );
+    }
+
+    if (node.type === "arch") {
+      const spec = getArchIconSpec(node.iconKey);
+      const accent = node.accentColor || node.stroke || spec.accent;
+      const compact = node.height < 68 || node.width < 155;
+      return (
+        <div
+          className={cn(
+            "relative flex h-full w-full items-center gap-2.5 overflow-hidden px-3 py-2 select-none",
+            !isSketch && "shadow-sm rounded-xl border bg-white"
+          )}
+          style={{
+            backgroundColor: isSketch ? "transparent" : node.fill || "#FFFFFF",
+            borderColor: isSketch ? "transparent" : isSelected ? "#3B82F6" : `${accent}55`,
+            opacity: node.opacity ?? 1,
+            fontFamily: isSketch ? SKETCH_FONT : undefined,
+          }}
+        >
+          {isSketch && (
+            <svg
+              width={node.width}
+              height={node.height}
+              viewBox={`0 0 ${node.width} ${node.height}`}
+              className="pointer-events-none absolute inset-0 overflow-visible"
+            >
+              <path
+                d={buildSketchRectPath(node.id, node.width, node.height, 12, 0)}
+                fill={node.fill || "#FFFFFF"}
+                stroke={isSelected ? "#3B82F6" : accent}
+                strokeWidth={2}
+              />
+              <path
+                d={buildSketchRectPath(node.id, node.width, node.height, 12, 1)}
+                fill="none"
+                stroke={isSelected ? "#3B82F6" : accent}
+                strokeOpacity={0.5}
+                strokeWidth={1.25}
+              />
+            </svg>
+          )}
+          {!isSketch && (
+            <span className="pointer-events-none absolute inset-y-0 left-0 w-1" style={{ backgroundColor: accent }} />
+          )}
+          <div
+            className={cn(
+              "relative z-10 flex shrink-0 items-center justify-center rounded-lg border",
+              compact ? "size-8" : "size-10"
+            )}
+            style={{
+              backgroundColor: spec.bg,
+              borderColor: `${accent}33`,
+            }}
+          >
+            <ArchServiceIcon iconKey={node.iconKey} className={compact ? "size-4" : "size-5"} color={accent} />
+          </div>
+
+          <div className="relative z-10 flex min-w-0 flex-1 flex-col justify-center">
+            {isEditing ? (
+              <div role="presentation" className="flex flex-col gap-1" onMouseDown={(e) => e.stopPropagation()}>
+                <input
+                  type="text"
+                  value={node.label}
+                  onChange={(e) => onChangeText(node.id, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "Escape") onEndEdit();
+                  }}
+                  placeholder="Service name"
+                  className="text-xs h-5 w-full rounded border border-accent-strong bg-white px-1 font-semibold text-[#0F172A] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={node.sublabel || ""}
+                  onChange={(e) => onChangeSublabel?.(node.id, e.target.value)}
+                  onBlur={onEndEdit}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "Escape") onEndEdit();
+                  }}
+                  placeholder="Subtitle (e.g. REST / SQL)"
+                  className="h-4 w-full rounded border border-subtle bg-white px-1 text-[10px] text-[#475569] focus:outline-none"
+                />
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={cn("truncate font-semibold text-[#0F172A]", compact ? "text-[11px]" : "text-xs")}
+                    style={isSketch ? { fontSize: compact ? 13 : 14 } : undefined}
+                  >
+                    {node.label || spec.label}
+                  </span>
+                  {!compact && (
+                    <span
+                      className="ml-auto shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase"
+                      style={{ backgroundColor: spec.bg, color: accent }}
+                    >
+                      {node.badge || node.provider}
+                    </span>
+                  )}
+                </div>
+                {(node.sublabel || spec.sublabel) && (
+                  <span className="truncate text-[10px] text-[#64748B]">{node.sublabel ?? spec.sublabel}</span>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       );
     }
 
@@ -487,7 +635,13 @@ export function CanvasNode({
       onDoubleClick={(e) => {
         e.stopPropagation();
         if (node.locked) return;
-        if (node.type === "sticky" || node.type === "shape" || node.type === "text" || node.type === "frame") {
+        if (
+          node.type === "sticky" ||
+          node.type === "shape" ||
+          node.type === "text" ||
+          node.type === "frame" ||
+          node.type === "arch"
+        ) {
           onStartEdit(node.id);
         }
       }}

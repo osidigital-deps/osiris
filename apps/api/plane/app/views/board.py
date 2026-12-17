@@ -562,7 +562,7 @@ def _normalize_node(raw, default_x=100, default_y=100, z_index=2):
     if not isinstance(raw, dict):
         return None
     node_type = str(raw.get("type") or "sticky")
-    if node_type not in {"sticky", "shape", "text", "frame", "ticket", "draw"}:
+    if node_type not in {"sticky", "shape", "text", "frame", "ticket", "draw", "arch"}:
         node_type = "sticky"
     node = dict(raw)
     node["type"] = node_type
@@ -613,6 +613,17 @@ def _normalize_node(raw, default_x=100, default_y=100, z_index=2):
         node.setdefault("height", 100)
         node.setdefault("stroke", "#1E293B")
         node.setdefault("strokeWidth", 3)
+    elif node_type == "arch":
+        node.setdefault("width", 200)
+        node.setdefault("height", 84)
+        node.setdefault("iconKey", "api-server")
+        node.setdefault("label", str(node.get("text") or "Service"))
+        node.setdefault("sublabel", "")
+        node.setdefault("provider", "infra")
+        node.setdefault("accentColor", "#3B82F6")
+        node.setdefault("fill", "#FFFFFF")
+        node.setdefault("stroke", node.get("accentColor") or "#3B82F6")
+        node.setdefault("zIndex", z_index)
         node.setdefault("penStyle", "pen")
         node.setdefault("zIndex", z_index)
     return node
@@ -940,4 +951,62 @@ class BoardTicketsEndpoint(BaseAPIView):
                 "project_states": project_states,
             },
             status=status.HTTP_201_CREATED,
+        )
+
+
+class BoardGenerateArchitectureEndpoint(BaseAPIView):
+    """Generate a multi-tier cloud/system architecture diagram from a natural-language prompt via Claude/Bedrock."""
+
+    @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
+    def post(self, request, slug, pk):
+        from plane.utils.board_arch_ai import generate_architecture_diagram
+
+        board = get_object_or_404(
+            Board.objects.select_related("project", "created_by", "updated_by"),
+            workspace__slug=slug,
+            pk=pk,
+        )
+        prompt = str(request.data.get("prompt") or "").strip()
+        if not prompt:
+            return Response({"error": "prompt is required"}, status=status.HTTP_400_BAD_REQUEST)
+
+        direction = str(request.data.get("direction") or "LR").upper()
+        replace = bool(request.data.get("replace", False))
+        apply_to_board = bool(request.data.get("apply", True))
+        render_style = str(request.data.get("render_style") or "").strip().lower()
+
+        generated, model_used = generate_architecture_diagram(prompt, direction=direction)
+
+        if apply_to_board:
+            data = copy.deepcopy(board.data) if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
+            existing_nodes = [] if replace else list(data.get("nodes") or [])
+            existing_edges = [] if replace else list(data.get("edges") or [])
+
+            offset_y = 0
+            if existing_nodes:
+                max_y = max((float(n.get("y", 0)) + float(n.get("height", 0)) for n in existing_nodes if isinstance(n, dict)), default=0)
+                offset_y = max(0, round(max_y + 100))
+
+            shifted_nodes = [
+                {**n, "y": round(float(n.get("y", 0)) + offset_y)} for n in generated["nodes"]
+            ]
+            data["version"] = data.get("version", 1)
+            data["nodes"] = existing_nodes + shifted_nodes
+            data["edges"] = existing_edges + generated["edges"]
+            if render_style in ("clean", "sketch"):
+                data["renderStyle"] = render_style
+
+            board.data = data
+            board.thumbnail_summary = _compute_thumbnail_summary(data)
+            board.save()
+            generated["nodes"] = shifted_nodes
+
+        return Response(
+            {
+                "board_id": str(board.id),
+                "model": model_used,
+                "applied": apply_to_board,
+                **generated,
+            },
+            status=status.HTTP_200_OK,
         )

@@ -163,6 +163,7 @@ from .board import (
     BoardDetailEndpoint,
     BoardDuplicateEndpoint,
     BoardElementsEndpoint,
+    BoardGenerateArchitectureEndpoint,
     BoardIssueQuickCreateEndpoint,
     BoardIssueQuickUpdateEndpoint,
     BoardIssueSearchEndpoint,

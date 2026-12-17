@@ -11,10 +11,12 @@ import { APIService } from "@/services/api.service";
 import type {
   IBoardCanvasData,
   IBoardDetail,
+  IBoardEdge,
   IBoardLinkedIssue,
   IBoardProjectOption,
   IBoardProjectStateOption,
   IBoardSummary,
+  TBoardNode,
 } from "@/components/boards/types";
 
 const unwrap = <T>(promise: Promise<{ data?: T } | undefined>): Promise<T> =>
@@ -120,6 +122,29 @@ export class BoardService extends APIService {
     payload: Partial<{ state_id: string; priority: string; name: string }>
   ): Promise<IBoardLinkedIssue> {
     return unwrap(this.patch(this.url(workspaceSlug, `issues/${issueId}/`), payload));
+  }
+
+  generateArchitecture(
+    workspaceSlug: string,
+    boardId: string,
+    payload: {
+      prompt: string;
+      direction?: "LR" | "TB";
+      replace?: boolean;
+      apply?: boolean;
+      render_style?: "clean" | "sketch";
+    }
+  ): Promise<{
+    board_id: string;
+    model: string;
+    applied: boolean;
+    title: string;
+    direction: "LR" | "TB";
+    nodes: TBoardNode[];
+    edges: IBoardEdge[];
+    eraser_dsl: string;
+  }> {
+    return unwrap(this.post(this.url(workspaceSlug, `${boardId}/generate-architecture/`), payload));
   }
 }
 

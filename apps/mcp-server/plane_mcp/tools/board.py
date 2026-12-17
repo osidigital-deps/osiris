@@ -95,16 +95,23 @@ ACTIONS = (
         ("state_id", "priority", "name"),
         note="quick-update a linked work item's state, priority, or title from a board",
     ),
+    Action(
+        "generate_architecture",
+        ("board_id", "prompt"),
+        ("direction", "replace", "render_style"),
+        note="generate a multi-tier cloud/system architecture diagram with icons, frames, orthogonal connectors, and Eraser DSL from a prompt",
+    ),
 )
 
 FOOTER = (
-    "Node types for manage_elements add_nodes: 'sticky' (text, fill), 'shape' (shapeKind: rectangle|rounded|ellipse|"
+    "Node types for manage_elements add_nodes: 'arch' (iconKey, label, sublabel, provider, accentColor), "
+    "'sticky' (text, fill), 'shape' (shapeKind: rectangle|rounded|ellipse|"
     "diamond|pill|triangle|hexagon|cylinder|parallelogram, text, fill, stroke), 'frame' (title, x, y, width, height), "
     "'text' (text, fontSize), 'draw' (points, stroke, strokeWidth, penStyle: pen|highlighter), and 'ticket' (issueId). "
     "Edges for add_edges take fromNodeId, toNodeId, optional curve (curved|straight|elbow), color, strokeStyle "
     "(solid|dashed|dotted), endArrow, label. "
     "For create_ticket, pass convert_node_id to replace a sticky/shape in place while keeping its connector arrows. "
-    "priority must be one of urgent, high, medium, low, none."
+    "priority must be one of urgent, high, medium, low, none. render_style for generate_architecture is 'clean' or 'sketch'."
 )
 
 LEGACY: dict[str, str] = {}
@@ -129,6 +136,7 @@ def register(mcp: FastMCP) -> None:
             "create_ticket",
             "search_tickets",
             "update_ticket",
+            "generate_architecture",
         ],
         board_id: str = "",
         name: str = "",
@@ -158,6 +166,10 @@ def register(mcp: FastMCP) -> None:
         convert_node_id: str = "",
         connect_from_node_id: str = "",
         edge_label: str = "",
+        prompt: str = "",
+        direction: str = "",
+        replace: bool = False,
+        render_style: str = "",
     ) -> Any:
         client, workspace_slug = get_plane_client_context()
         api = ForkApi(client)
@@ -287,5 +299,19 @@ def register(mcp: FastMCP) -> None:
             if edge_label:
                 payload["edge_label"] = edge_label
             return api.add_board_tickets(workspace_slug, board_id, payload)
+
+        if action == "generate_architecture":
+            if err := needs(action, board_id=board_id, prompt=prompt):
+                return err
+            if direction and (error := one_of("direction", direction.upper(), ("LR", "TB"))):
+                return error
+            if render_style and (error := one_of("render_style", render_style.lower(), ("clean", "sketch"))):
+                return error
+            payload = {"prompt": prompt, "apply": True, "replace": replace}
+            if direction:
+                payload["direction"] = direction.upper()
+            if render_style:
+                payload["render_style"] = render_style.lower()
+            return api.generate_board_architecture(workspace_slug, board_id, payload)
 
         return f"Unknown board action: {action}"

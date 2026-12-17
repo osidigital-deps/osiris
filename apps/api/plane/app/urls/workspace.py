@@ -49,6 +49,7 @@ from plane.app.views import (
     BoardDetailEndpoint,
     BoardDuplicateEndpoint,
     BoardElementsEndpoint,
+    BoardGenerateArchitectureEndpoint,
     BoardIssueQuickCreateEndpoint,
     BoardIssueQuickUpdateEndpoint,
     BoardIssueSearchEndpoint,
@@ -391,6 +392,11 @@ urlpatterns = [
         "workspaces/<str:slug>/boards/<uuid:pk>/tickets/",
         BoardTicketsEndpoint.as_view(),
         name="workspace-board-tickets",
+    ),
+    path(
+        "workspaces/<str:slug>/boards/<uuid:pk>/generate-architecture/",
+        BoardGenerateArchitectureEndpoint.as_view(),
+        name="workspace-board-generate-architecture",
     ),
     # fork: Whisper Flow meetings (in-app recording, transcript, AI summary, action items -> tickets)
     path("workspaces/<str:slug>/meetings/", MeetingListCreateEndpoint.as_view(), name="workspace-meetings"),
