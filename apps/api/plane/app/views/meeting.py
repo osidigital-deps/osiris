@@ -104,13 +104,47 @@ def _accessible_projects_payload(workspace_slug, user):
     ]
 
 
-def _meeting_summary_json(meeting):
+def _visible_meetings_qs(workspace_slug, user):
+    """Return meetings in this workspace visible to `user`: all public meetings plus the user's own private meetings."""
+    return Meeting.objects.filter(workspace__slug=workspace_slug).filter(Q(is_public=True) | Q(created_by=user))
+
+
+def _is_workspace_admin(workspace_slug, user) -> bool:
+    return WorkspaceMember.objects.filter(
+        workspace__slug=workspace_slug,
+        member=user,
+        is_active=True,
+        role=ROLE.ADMIN.value,
+    ).exists()
+
+
+def _parse_is_public(data, default=None):
+    if "is_public" in data and data.get("is_public") is not None:
+        val = data.get("is_public")
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in ("true", "1", "yes", "public")
+    if "visibility" in data and data.get("visibility") is not None:
+        vis = str(data.get("visibility") or "").strip().lower()
+        if vis == "public":
+            return True
+        if vis == "private":
+            return False
+    return default
+
+
+def _meeting_summary_json(meeting, user=None):
     items = meeting.action_items if isinstance(meeting.action_items, list) else []
     created_count = sum(1 for item in items if isinstance(item, dict) and item.get("issue_id"))
+    is_owner = bool(user and meeting.created_by_id and str(meeting.created_by_id) == str(user.id))
     return {
         "id": str(meeting.id),
         "title": meeting.title,
         "status": meeting.status,
+        "is_public": bool(meeting.is_public),
+        "visibility": "public" if meeting.is_public else "private",
+        "is_owner": is_owner,
+        "created_by_id": str(meeting.created_by_id) if meeting.created_by_id else None,
         "started_at": meeting.started_at.isoformat() if meeting.started_at else None,
         "ended_at": meeting.ended_at.isoformat() if meeting.ended_at else None,
         "duration_seconds": meeting.duration_seconds,
@@ -132,7 +166,8 @@ def _meeting_summary_json(meeting):
 
 
 def _meeting_detail_json(meeting, workspace_slug, user):
-    payload = _meeting_summary_json(meeting)
+    payload = _meeting_summary_json(meeting, user=user)
+    payload["can_change_visibility"] = payload["is_owner"] or _is_workspace_admin(workspace_slug, user)
     payload["transcript"] = meeting.transcript or ""
     payload["transcript_segments"] = meeting.transcript_segments if isinstance(meeting.transcript_segments, list) else []
     payload["key_decisions"] = meeting.key_decisions if isinstance(meeting.key_decisions, list) else []
@@ -315,10 +350,16 @@ class MeetingListCreateEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def get(self, request, slug):
         queryset = (
-            Meeting.objects.filter(workspace__slug=slug)
+            _visible_meetings_qs(slug, request.user)
             .select_related("project", "board", "created_by")
             .order_by("-created_at")
         )
+        visibility = (request.query_params.get("visibility") or "").strip().lower()
+        if visibility == "public":
+            queryset = queryset.filter(is_public=True)
+        elif visibility == "private":
+            queryset = queryset.filter(is_public=False, created_by=request.user)
+
         project_id = request.query_params.get("project_id")
         if project_id:
             try:
@@ -343,7 +384,7 @@ class MeetingListCreateEndpoint(BaseAPIView):
 
         return Response(
             {
-                "meetings": [_meeting_summary_json(m) for m in queryset[:100]],
+                "meetings": [_meeting_summary_json(m, user=request.user) for m in queryset[:100]],
                 "capabilities": {
                     "whisper_available": whisper_available(),
                     "ai_summary_available": ai_summary_available(),
@@ -369,6 +410,7 @@ class MeetingListCreateEndpoint(BaseAPIView):
             return Response({"error": "Invalid board_id for this workspace"}, status=status.HTTP_400_BAD_REQUEST)
 
         auto_create = bool(request.data.get("auto_create_tickets", False))
+        is_public = bool(_parse_is_public(request.data, default=False))
         attendees = request.data.get("attendees") if isinstance(request.data.get("attendees"), list) else []
         initial_transcript = str(request.data.get("transcript") or "").strip()
 
@@ -383,6 +425,8 @@ class MeetingListCreateEndpoint(BaseAPIView):
             transcription_provider="manual" if initial_transcript else "",
             attendees=attendees,
             auto_create_tickets=auto_create,
+            is_public=is_public,
+            created_by=request.user,
         )
 
         # If caller supplied a full transcript directly (paste/import/MCP), analyze immediately
@@ -420,8 +464,7 @@ class MeetingDetailEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def get(self, request, slug, pk):
         meeting = get_object_or_404(
-            Meeting.objects.select_related("project", "board", "created_by"),
-            workspace__slug=slug,
+            _visible_meetings_qs(slug, request.user).select_related("project", "board", "created_by"),
             pk=pk,
         )
         return Response(_meeting_detail_json(meeting, slug, request.user), status=status.HTTP_200_OK)
@@ -429,10 +472,19 @@ class MeetingDetailEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def patch(self, request, slug, pk):
         meeting = get_object_or_404(
-            Meeting.objects.select_related("project", "board", "created_by"),
-            workspace__slug=slug,
+            _visible_meetings_qs(slug, request.user).select_related("project", "board", "created_by"),
             pk=pk,
         )
+        if "is_public" in request.data or "visibility" in request.data:
+            new_public = _parse_is_public(request.data, default=None)
+            if new_public is not None and new_public != meeting.is_public:
+                is_owner = bool(meeting.created_by_id and str(meeting.created_by_id) == str(request.user.id))
+                if not is_owner and not _is_workspace_admin(slug, request.user):
+                    return Response(
+                        {"error": "Only the meeting owner or a workspace admin can change visibility"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                meeting.is_public = new_public
         if "title" in request.data:
             cleaned = str(request.data.get("title") or "").strip()[:MAX_TITLE_LENGTH]
             if cleaned:
@@ -467,7 +519,13 @@ class MeetingDetailEndpoint(BaseAPIView):
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def delete(self, request, slug, pk):
-        meeting = get_object_or_404(Meeting, workspace__slug=slug, pk=pk)
+        meeting = get_object_or_404(_visible_meetings_qs(slug, request.user), pk=pk)
+        is_owner = bool(meeting.created_by_id and str(meeting.created_by_id) == str(request.user.id))
+        if not is_owner and not _is_workspace_admin(slug, request.user):
+            return Response(
+                {"error": "Only the meeting owner or a workspace admin can delete this meeting"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         meeting.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -479,7 +537,7 @@ class MeetingTranscribeChunkEndpoint(BaseAPIView):
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
-        meeting = get_object_or_404(Meeting, workspace__slug=slug, pk=pk)
+        meeting = get_object_or_404(_visible_meetings_qs(slug, request.user), pk=pk)
         audio_file = request.FILES.get("audio")
         if not audio_file:
             return Response({"error": "No audio file uploaded"}, status=status.HTTP_400_BAD_REQUEST)
@@ -537,8 +595,7 @@ class MeetingFinalizeEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
         meeting = get_object_or_404(
-            Meeting.objects.select_related("project", "board", "created_by"),
-            workspace__slug=slug,
+            _visible_meetings_qs(slug, request.user).select_related("project", "board", "created_by"),
             pk=pk,
         )
 
@@ -642,8 +699,7 @@ class MeetingCreateTicketsEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
         meeting = get_object_or_404(
-            Meeting.objects.select_related("project", "board", "created_by"),
-            workspace__slug=slug,
+            _visible_meetings_qs(slug, request.user).select_related("project", "board", "created_by"),
             pk=pk,
         )
         # Allow saving edited action_items right before creating tickets

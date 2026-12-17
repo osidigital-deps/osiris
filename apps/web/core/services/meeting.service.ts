@@ -35,7 +35,7 @@ export class MeetingService extends APIService {
 
   listMeetings(
     workspaceSlug: string,
-    params?: { project_id?: string; board_id?: string; search?: string }
+    params?: { project_id?: string; board_id?: string; search?: string; visibility?: "private" | "public" }
   ): Promise<{
     meetings: IMeetingSummary[];
     capabilities: IMeetingCapabilities;
@@ -45,6 +45,7 @@ export class MeetingService extends APIService {
     if (params?.project_id) query.project_id = params.project_id;
     if (params?.board_id) query.board_id = params.board_id;
     if (params?.search) query.search = params.search;
+    if (params?.visibility) query.visibility = params.visibility;
     return unwrap(this.get(this.url(workspaceSlug), { params: query }));
   }
 
@@ -55,6 +56,7 @@ export class MeetingService extends APIService {
       project_id?: string | null;
       board_id?: string | null;
       auto_create_tickets?: boolean;
+      is_public?: boolean;
       attendees?: string[];
       transcript?: string;
       analyze_now?: boolean;
@@ -78,6 +80,7 @@ export class MeetingService extends APIService {
       summary: string;
       action_items: IMeetingActionItem[];
       auto_create_tickets: boolean;
+      is_public: boolean;
       duration_seconds: number;
     }>
   ): Promise<IMeetingDetail> {

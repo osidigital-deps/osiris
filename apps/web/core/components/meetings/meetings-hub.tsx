@@ -11,8 +11,10 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  Globe,
   Headphones,
   Loader2,
+  Lock,
   Mic,
   Pause,
   Play,
@@ -103,6 +105,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
   // Filters
   const [search, setSearch] = useState("");
   const [projectFilter, setProjectFilter] = useState("");
+  const [visibilityFilter, setVisibilityFilter] = useState<"" | "private" | "public">("");
 
   // New Recording controls
   const [meetingTitle, setMeetingTitle] = useState("");
@@ -111,6 +114,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
   const [audioMode, setAudioMode] = useState<TAudioSourceMode>("room_mic");
   const [audioDevices, setAudioDevices] = useState<IAudioInputDevice[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState("default");
+  const [isPublic, setIsPublic] = useState(false);
   const [autoCreateTickets, setAutoCreateTickets] = useState(false);
 
   // Active recording state
@@ -194,6 +198,8 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
     const q = search.trim().toLowerCase();
     return meetings.filter((m) => {
       if (projectFilter && m.project_id !== projectFilter) return false;
+      if (visibilityFilter === "public" && !m.is_public) return false;
+      if (visibilityFilter === "private" && m.is_public) return false;
       if (q) {
         const hitTitle = m.title.toLowerCase().includes(q);
         const hitSummary = (m.summary || "").toLowerCase().includes(q);
@@ -201,7 +207,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
       }
       return true;
     });
-  }, [meetings, search, projectFilter]);
+  }, [meetings, search, projectFilter, visibilityFilter]);
 
   const handleStartRecording = async () => {
     if (isRecording || isFinalizing) return;
@@ -211,6 +217,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
         project_id: selectedProjectId || null,
         board_id: selectedBoardId || null,
         auto_create_tickets: autoCreateTickets,
+        is_public: isPublic,
       });
       activeMeetingIdRef.current = created.id;
       setLiveTranscript("");
@@ -369,6 +376,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
         project_id: selectedProjectId || null,
         board_id: selectedBoardId || null,
         auto_create_tickets: autoCreateTickets,
+        is_public: isPublic,
       });
 
       let transcript = "";
@@ -428,6 +436,7 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
         project_id: selectedProjectId || null,
         board_id: selectedBoardId || null,
         auto_create_tickets: autoCreateTickets,
+        is_public: isPublic,
         transcript: pasteTranscript.trim(),
         analyze_now: true,
       });
@@ -593,33 +602,68 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
           </div>
         </div>
 
-        {/* Microphone / Virtual Loopback Device selector row */}
+        {/* Microphone / Virtual Loopback Device selector + Visibility toggle row */}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface-2/50 px-3 py-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="meeting-device-select" className="font-medium text-secondary">
-              Audio input device:
-            </label>
-            <select
-              id="meeting-device-select"
-              disabled={isRecording || isFinalizing}
-              value={selectedDeviceId}
-              onChange={(e) => setSelectedDeviceId(e.target.value)}
-              className="h-7 max-w-[260px] rounded-md border border-subtle bg-surface-1 px-2 text-[11px] text-primary focus:border-accent-strong focus:outline-none disabled:opacity-60"
-            >
-              <option value="default">System Default Microphone</option>
-              {audioDevices
-                .filter((d) => d.deviceId !== "default")
-                .map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.label}
-                  </option>
-                ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label htmlFor="meeting-device-select" className="font-medium text-secondary">
+                Audio input:
+              </label>
+              <select
+                id="meeting-device-select"
+                disabled={isRecording || isFinalizing}
+                value={selectedDeviceId}
+                onChange={(e) => setSelectedDeviceId(e.target.value)}
+                className="h-7 max-w-[230px] rounded-md border border-subtle bg-surface-1 px-2 text-[11px] text-primary focus:border-accent-strong focus:outline-none disabled:opacity-60"
+              >
+                <option value="default">System Default Microphone</option>
+                {audioDevices
+                  .filter((d) => d.deviceId !== "default")
+                  .map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium text-secondary">Visibility:</span>
+              <div className="inline-flex h-7 rounded-md border border-subtle bg-surface-1 p-0.5">
+                <button
+                  type="button"
+                  disabled={isRecording || isFinalizing}
+                  onClick={() => setIsPublic(false)}
+                  title="Private: only you can view this meeting, transcript, and summary"
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
+                    !isPublic ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary"
+                  )}
+                >
+                  <Lock className="size-3" />
+                  Private (Only me)
+                </button>
+                <button
+                  type="button"
+                  disabled={isRecording || isFinalizing}
+                  onClick={() => setIsPublic(true)}
+                  title="Public: everyone in this workspace can view this meeting"
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
+                    isPublic ? "bg-accent-subtle text-accent-primary" : "text-tertiary hover:text-primary"
+                  )}
+                >
+                  <Globe className="size-3" />
+                  Public (Workspace)
+                </button>
+              </div>
+            </div>
           </div>
+
           <span className="text-tertiary">
             {audioMode === "room_mic"
-              ? "No screen share needed: records your voice + external/system speakers (or pick BlackHole/virtual loopback above)."
-              : "Headphones mode: Chrome will ask you to pick the Meet/Teams/Zoom tab with 'Share audio' enabled."}
+              ? "No screen share needed: records your voice + external/system speakers."
+              : "Headphones mode: Chrome will ask you to pick the Meet/Teams/Zoom tab with 'Share audio'."}
           </span>
         </div>
 
@@ -805,6 +849,29 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex h-8 rounded-md border border-subtle bg-surface-2/60 p-0.5 text-[11px]">
+              {(
+                [
+                  { id: "", label: "All" },
+                  { id: "private", label: "Private" },
+                  { id: "public", label: "Public" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id || "all"}
+                  type="button"
+                  onClick={() => setVisibilityFilter(opt.id)}
+                  className={cn(
+                    "rounded px-2.5 font-medium transition-colors",
+                    visibilityFilter === opt.id
+                      ? "shadow-xs bg-surface-1 text-primary"
+                      : "text-tertiary hover:text-primary"
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-tertiary" />
               <input
@@ -870,6 +937,16 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
                         {m.board_name}
                       </span>
                     )}
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                        m.is_public ? "bg-success-subtle text-success-primary" : "bg-surface-2 text-secondary"
+                      )}
+                      title={m.is_public ? "Visible to everyone in this workspace" : "Private: only visible to you"}
+                    >
+                      {m.is_public ? <Globe className="size-2.5" /> : <Lock className="size-2.5" />}
+                      {m.is_public ? "Public" : "Private"}
+                    </span>
                     <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-tertiary capitalize">
                       {m.status}
                     </span>
@@ -969,22 +1046,57 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
               </div>
             </div>
 
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPasteModalOpen(false)}
-                className="text-xs rounded-lg border border-subtle px-3.5 py-2 font-medium text-secondary hover:bg-surface-2"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isSubmittingPaste || !pasteTranscript.trim()}
-                className="text-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-4 py-2 font-semibold text-on-color hover:bg-accent-primary-hover disabled:opacity-50"
-              >
-                {isSubmittingPaste ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-                {isSubmittingPaste ? "Analyzing..." : "Summarize & Extract Tickets"}
-              </button>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-[11px]">
+                <span className="font-medium text-secondary">Visibility:</span>
+                <button
+                  type="button"
+                  onClick={() => setIsPublic(false)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-medium",
+                    !isPublic
+                      ? "border-accent-strong bg-accent-subtle text-accent-primary"
+                      : "border-subtle text-tertiary hover:text-primary"
+                  )}
+                >
+                  <Lock className="size-3" />
+                  Private
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPublic(true)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-medium",
+                    isPublic
+                      ? "border-accent-strong bg-accent-subtle text-accent-primary"
+                      : "border-subtle text-tertiary hover:text-primary"
+                  )}
+                >
+                  <Globe className="size-3" />
+                  Public
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPasteModalOpen(false)}
+                  className="text-xs rounded-lg border border-subtle px-3.5 py-2 font-medium text-secondary hover:bg-surface-2"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPaste || !pasteTranscript.trim()}
+                  className="text-xs inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-4 py-2 font-semibold text-on-color hover:bg-accent-primary-hover disabled:opacity-50"
+                >
+                  {isSubmittingPaste ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="size-3.5" />
+                  )}
+                  {isSubmittingPaste ? "Analyzing..." : "Summarize & Extract Tickets"}
+                </button>
+              </div>
             </div>
           </form>
         </div>

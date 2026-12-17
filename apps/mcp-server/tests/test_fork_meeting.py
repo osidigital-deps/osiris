@@ -62,9 +62,9 @@ def call(mcp, args):
 
 
 def test_meeting_crud_summarize_and_create_tickets(mcp, calls):
-    call(mcp, {"action": "list", "project_id": PROJECT_ID, "search": "sprint"})
+    call(mcp, {"action": "list", "project_id": PROJECT_ID, "search": "sprint", "visibility": "private"})
     assert calls[-1][0] == "GET" and calls[-1][1].endswith(f"/workspaces/{WS}/meetings/")
-    assert calls[-1][2] == {"project_id": PROJECT_ID, "search": "sprint"}
+    assert calls[-1][2] == {"project_id": PROJECT_ID, "search": "sprint", "visibility": "private"}
 
     call(
         mcp,
@@ -75,18 +75,20 @@ def test_meeting_crud_summarize_and_create_tickets(mcp, calls):
             "board_id": BOARD_ID,
             "transcript": "Alice: We need to ship Whisper Flow recording and auto-create Plane tickets by Friday.",
             "auto_create_tickets": True,
+            "is_public": True,
         },
     )
     assert calls[-1][0] == "POST" and calls[-1][1].endswith(f"/workspaces/{WS}/meetings/")
     assert calls[-1][3]["title"] == "Weekly Architecture Sync"
     assert calls[-1][3]["auto_create_tickets"] is True
+    assert calls[-1][3]["is_public"] is True
 
     call(mcp, {"action": "retrieve", "meeting_id": MEETING_ID})
     assert calls[-1][0] == "GET" and calls[-1][1].endswith(f"/workspaces/{WS}/meetings/{MEETING_ID}/")
 
-    call(mcp, {"action": "update", "meeting_id": MEETING_ID, "title": "Updated Sync Title"})
+    call(mcp, {"action": "update", "meeting_id": MEETING_ID, "title": "Updated Sync Title", "is_public": False})
     assert calls[-1][0] == "PATCH" and calls[-1][1].endswith(f"/workspaces/{WS}/meetings/{MEETING_ID}/")
-    assert calls[-1][3] == {"title": "Updated Sync Title"}
+    assert calls[-1][3] == {"title": "Updated Sync Title", "is_public": False}
 
     call(
         mcp,
@@ -125,4 +127,5 @@ def test_meeting_validation_guards(mcp, calls):
     assert "meeting_id" in str(call(mcp, {"action": "retrieve"}))
     assert "meeting_id" in str(call(mcp, {"action": "summarize"}))
     assert "meeting_id" in str(call(mcp, {"action": "create_tickets"}))
+    assert "visibility" in str(call(mcp, {"action": "list", "visibility": "secret"}))
     assert not calls

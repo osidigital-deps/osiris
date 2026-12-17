@@ -7,6 +7,7 @@
 import type { IBoardLinkedIssue, IBoardProjectOption } from "@/components/boards/types";
 
 export type TMeetingStatus = "recording" | "processing" | "completed" | "failed";
+export type TMeetingVisibility = "private" | "public";
 
 export interface ITranscriptSegment {
   start: number;
@@ -53,6 +54,10 @@ export interface IMeetingSummary {
   id: string;
   title: string;
   status: TMeetingStatus;
+  is_public: boolean;
+  visibility: TMeetingVisibility;
+  is_owner: boolean;
+  created_by_id: string | null;
   started_at: string | null;
   ended_at: string | null;
   duration_seconds: number;
@@ -73,6 +78,7 @@ export interface IMeetingSummary {
 }
 
 export interface IMeetingDetail extends IMeetingSummary {
+  can_change_visibility: boolean;
   transcript: string;
   transcript_segments: ITranscriptSegment[];
   key_decisions: string[];

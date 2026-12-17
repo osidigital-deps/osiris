@@ -15,7 +15,9 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Globe,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -83,6 +85,7 @@ export const MeetingDetailView = observer(function MeetingDetailView({
   const [isLoading, setIsLoading] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isCreatingTickets, setIsCreatingTickets] = useState(false);
+  const [isUpdatingVisibility, setIsUpdatingVisibility] = useState(false);
 
   const [actionItems, setActionItems] = useState<IMeetingActionItem[]>([]);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -220,6 +223,26 @@ export const MeetingDetailView = observer(function MeetingDetailView({
     setToast({ type: TOAST_TYPE.SUCCESS, title: "Transcript copied" });
   };
 
+  const handleSetVisibility = async (nextPublic: boolean) => {
+    if (!meeting || isUpdatingVisibility || meeting.is_public === nextPublic) return;
+    setIsUpdatingVisibility(true);
+    try {
+      const updated = await meetingService.updateMeeting(workspaceSlug, meeting.id, { is_public: nextPublic });
+      setMeeting(updated);
+      setToast({
+        type: TOAST_TYPE.SUCCESS,
+        title: nextPublic ? "Meeting is now Public" : "Meeting is now Private",
+        message: nextPublic
+          ? "Everyone in this workspace can now see this meeting."
+          : "Only you can see this meeting now.",
+      });
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not update meeting visibility" });
+    } finally {
+      setIsUpdatingVisibility(false);
+    }
+  };
+
   if (isLoading || !meeting) {
     return (
       <div className="text-xs flex h-64 items-center justify-center gap-2 text-tertiary">
@@ -268,6 +291,43 @@ export const MeetingDetailView = observer(function MeetingDetailView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {meeting.can_change_visibility ? (
+            <div className="text-xs inline-flex h-8 items-center rounded-lg border border-subtle bg-surface-2/60 p-0.5">
+              <button
+                type="button"
+                disabled={isUpdatingVisibility}
+                onClick={() => void handleSetVisibility(false)}
+                title="Private: only you can see this meeting"
+                className={cn(
+                  "inline-flex h-full items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-colors",
+                  !meeting.is_public ? "shadow-xs bg-surface-1 text-primary" : "text-tertiary hover:text-primary"
+                )}
+              >
+                <Lock className="size-3" />
+                Private
+              </button>
+              <button
+                type="button"
+                disabled={isUpdatingVisibility}
+                onClick={() => void handleSetVisibility(true)}
+                title="Public: anyone in this workspace can see this meeting"
+                className={cn(
+                  "inline-flex h-full items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-colors",
+                  meeting.is_public
+                    ? "shadow-xs bg-success-subtle text-success-primary"
+                    : "text-tertiary hover:text-primary"
+                )}
+              >
+                <Globe className="size-3" />
+                Public
+              </button>
+            </div>
+          ) : (
+            <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-subtle bg-success-subtle px-2.5 text-[11px] font-medium text-success-primary">
+              <Globe className="size-3" />
+              Public
+            </span>
+          )}
           {meeting.board_id && (
             <button
               type="button"

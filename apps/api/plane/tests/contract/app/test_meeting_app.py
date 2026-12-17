@@ -174,3 +174,67 @@ class TestMeetingAPI:
         assert len(frames) == 1
         assert frames[0]["title"] == "Meeting: Sprint 14 Planning"
         assert len(tickets) == len(created)
+
+    @pytest.mark.django_db
+    def test_meeting_private_vs_public_visibility(self, session_client, workspace_setup, monkeypatch):
+        from rest_framework.test import APIClient
+        from plane.db.models import User
+
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("LLM_API_KEY", raising=False)
+        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
+
+        # Create a second regular workspace member (non-admin)
+        teammate = User.objects.create(
+            email="teammate@example.com",
+            username="teammate",
+            first_name="Teammate",
+            last_name="Member",
+            is_active=True,
+        )
+        WorkspaceMember.objects.create(workspace=ws, member=teammate, role=15, is_active=True)
+        teammate_client = APIClient()
+        teammate_client.force_authenticate(user=teammate)
+
+        list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
+
+        # 1. Creator creates a private meeting (default is_public=False)
+        create_res = session_client.post(
+            list_url,
+            {"title": "1:1 Confidential Sync", "project_id": str(proj.id), "is_public": False},
+            format="json",
+        )
+        assert create_res.status_code == status.HTTP_201_CREATED
+        assert create_res.data["is_public"] is False
+        assert create_res.data["visibility"] == "private"
+        meeting_id = create_res.data["id"]
+        detail_url = reverse("workspace-meeting-detail", kwargs={"slug": ws.slug, "pk": meeting_id})
+
+        # Teammate CANNOT see it in list or access it directly
+        assert teammate_client.get(list_url).data["meetings"] == []
+        assert teammate_client.get(detail_url).status_code == status.HTTP_404_NOT_FOUND
+        assert teammate_client.patch(detail_url, {"title": "Hijack"}, format="json").status_code == status.HTTP_404_NOT_FOUND
+        assert teammate_client.delete(detail_url).status_code == status.HTTP_404_NOT_FOUND
+
+        # 2. Owner makes the meeting Public -> teammate can now list & read it, but cannot toggle visibility or delete
+        pub_res = session_client.patch(detail_url, {"is_public": True}, format="json")
+        assert pub_res.status_code == status.HTTP_200_OK
+        assert pub_res.data["is_public"] is True
+        assert pub_res.data["visibility"] == "public"
+
+        tm_list = teammate_client.get(f"{list_url}?visibility=public")
+        assert len(tm_list.data["meetings"]) == 1
+        assert tm_list.data["meetings"][0]["id"] == meeting_id
+        assert teammate_client.get(detail_url).status_code == status.HTTP_200_OK
+        assert teammate_client.patch(detail_url, {"is_public": False}, format="json").status_code == status.HTTP_403_FORBIDDEN
+        assert teammate_client.delete(detail_url).status_code == status.HTTP_403_FORBIDDEN
+
+        # 3. Owner flips it back to Private -> teammate is blocked again
+        priv_res = session_client.patch(detail_url, {"is_public": False}, format="json")
+        assert priv_res.status_code == status.HTTP_200_OK
+        assert priv_res.data["is_public"] is False
+        assert teammate_client.get(detail_url).status_code == status.HTTP_404_NOT_FOUND

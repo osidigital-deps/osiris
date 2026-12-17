@@ -222,6 +222,7 @@ class ForkApi(BaseResource):
         project_id: str = "",
         board_id: str = "",
         search: str = "",
+        visibility: str = "",
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if project_id:
@@ -230,6 +231,8 @@ class ForkApi(BaseResource):
             params["board_id"] = board_id
         if search:
             params["search"] = search
+        if visibility:
+            params["visibility"] = visibility
         return self._get(f"{workspace_slug}/meetings", params=params or None)
 
     def get_meeting(self, workspace_slug: str, meeting_id: str) -> dict[str, Any]:

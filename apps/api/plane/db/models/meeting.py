@@ -52,6 +52,7 @@ class Meeting(WorkspaceBaseModel):
     action_items = models.JSONField(default=list, blank=True)
     attendees = models.JSONField(default=list, blank=True)
     auto_create_tickets = models.BooleanField(default=False)
+    is_public = models.BooleanField(default=False, db_index=True)
     summary_model = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
@@ -62,6 +63,7 @@ class Meeting(WorkspaceBaseModel):
         indexes = [
             models.Index(fields=["workspace", "-created_at"], name="workspace_meeting_ws_created"),
             models.Index(fields=["workspace", "project"], name="workspace_meeting_ws_project"),
+            models.Index(fields=["workspace", "is_public", "-created_at"], name="workspace_meeting_ws_vis"),
         ]
 
     def __str__(self):

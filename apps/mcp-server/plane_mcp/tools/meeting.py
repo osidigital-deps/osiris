@@ -8,16 +8,18 @@ from fastmcp import FastMCP
 
 from plane_mcp.client import get_plane_client_context
 from plane_mcp.fork_api import ForkApi
-from plane_mcp.toolkit import Action, build_annotations, build_description, coerce_list, missing
+from plane_mcp.toolkit import Action, build_annotations, build_description, coerce_list, missing, one_of
 
 NAME = "meeting"
 TITLE = "Whisper Flow meetings"
 
+VISIBILITIES = ("private", "public")
+
 ACTIONS = (
     Action(
         "list",
-        optional=("project_id", "board_id", "search"),
-        note="list recorded meetings in the workspace with summary and ticket counts",
+        optional=("project_id", "board_id", "search", "visibility"),
+        note="list visible meetings (public workspace meetings + your own private meetings) with summary and ticket counts",
         read=True,
     ),
     Action(
@@ -29,14 +31,14 @@ ACTIONS = (
     Action(
         "create",
         ("title",),
-        ("project_id", "board_id", "transcript", "attendees", "auto_create_tickets", "analyze_now"),
-        note="create a meeting (optionally supplying a transcript to immediately summarize and extract tickets)",
+        ("project_id", "board_id", "transcript", "attendees", "auto_create_tickets", "is_public", "analyze_now"),
+        note="create a meeting (private by default unless is_public=True; optionally supply transcript to summarize immediately)",
     ),
     Action(
         "update",
         ("meeting_id",),
-        ("title", "project_id", "board_id", "transcript", "summary", "action_items", "auto_create_tickets"),
-        note="update meeting metadata, transcript, summary, or editable action items",
+        ("title", "project_id", "board_id", "transcript", "summary", "action_items", "auto_create_tickets", "is_public"),
+        note="update meeting metadata, visibility (is_public), transcript, summary, or editable action items",
     ),
     Action(
         "summarize",
@@ -89,12 +91,14 @@ def register(mcp: FastMCP) -> None:
         project_id: str = "",
         board_id: str = "",
         search: str = "",
+        visibility: str = "",
         transcript: str = "",
         summary: str = "",
         attendees: list[str] | None = None,
         action_items: list[dict[str, Any]] | None = None,
         item_ids: list[str] | None = None,
         auto_create_tickets: bool | None = None,  # False disables auto-create; None leaves unchanged
+        is_public: bool | None = None,  # False makes private (owner only); True makes visible to workspace; None leaves unchanged
         analyze_now: bool | None = None,  # False skips immediate AI analysis on create; None defaults to True
         replace_transcript: bool = False,
         duration_seconds: int = 0,
@@ -103,7 +107,11 @@ def register(mcp: FastMCP) -> None:
         api = ForkApi(client)
 
         if action == "list":
-            return api.list_meetings(workspace_slug, project_id=project_id, board_id=board_id, search=search)
+            if visibility and (error := one_of("visibility", visibility, VISIBILITIES)):
+                return error
+            return api.list_meetings(
+                workspace_slug, project_id=project_id, board_id=board_id, search=search, visibility=visibility
+            )
 
         if action == "create":
             if not title:
@@ -119,6 +127,8 @@ def register(mcp: FastMCP) -> None:
                 payload["attendees"] = coerce_list(attendees)
             if auto_create_tickets is not None:
                 payload["auto_create_tickets"] = auto_create_tickets
+            if is_public is not None:
+                payload["is_public"] = is_public
             if analyze_now is not None:
                 payload["analyze_now"] = analyze_now
             return api.create_meeting(workspace_slug, payload)
@@ -145,6 +155,8 @@ def register(mcp: FastMCP) -> None:
                 payload["action_items"] = action_items
             if auto_create_tickets is not None:
                 payload["auto_create_tickets"] = auto_create_tickets
+            if is_public is not None:
+                payload["is_public"] = is_public
             return api.update_meeting(workspace_slug, meeting_id, payload)
 
         if action == "summarize":
