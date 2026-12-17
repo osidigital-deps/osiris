@@ -123,14 +123,23 @@ export function TicketPickerModal({
     });
   };
 
-  const handleConfirmLink = () => {
-    const chosen = issues.filter((i) => selectedIds.has(i.id));
-    if (chosen.length === 0) return;
+  const buildStateMap = () => {
     const stateMap: Record<string, IBoardProjectStateOption[]> = {};
     for (const proj of projects) {
       stateMap[proj.id] = proj.states;
     }
-    onLinkIssues(chosen, stateMap);
+    return stateMap;
+  };
+
+  const handleConfirmLink = () => {
+    const chosen = issues.filter((i) => selectedIds.has(i.id));
+    if (chosen.length === 0) return;
+    onLinkIssues(chosen, buildStateMap());
+    onClose();
+  };
+
+  const handleQuickAddSingle = (issue: IBoardLinkedIssue) => {
+    onLinkIssues([issue], buildStateMap());
     onClose();
   };
 
@@ -308,6 +317,8 @@ export function TicketPickerModal({
                         key={issue.id}
                         type="button"
                         onClick={() => toggleSelect(issue.id)}
+                        onDoubleClick={() => handleQuickAddSingle(issue)}
+                        title="Click to select, or double-click to add straight to board"
                         className={cn(
                           "flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
                           isChecked
@@ -355,7 +366,7 @@ export function TicketPickerModal({
               <span className="text-xs text-tertiary">
                 {selectedIds.size > 0
                   ? `${selectedIds.size} work item${selectedIds.size === 1 ? "" : "s"} selected`
-                  : "Select one or more tickets to drop onto the canvas"}
+                  : "Click to select, or double-click any ticket to place it right away"}
               </span>
               <div className="flex items-center gap-2">
                 <button

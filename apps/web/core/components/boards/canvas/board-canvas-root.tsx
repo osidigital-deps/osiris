@@ -1331,6 +1331,15 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     commitChange([...nodesRef.current, ...newTicketNodes], edgesRef.current);
     setSelectedNodeIds(new Set(newTicketNodes.map((n) => n.id)));
     setSelectedEdgeId(null);
+    setActiveTool("select");
+    setToast({
+      type: TOAST_TYPE.SUCCESS,
+      title:
+        chosenIssues.length === 1
+          ? `Added ${chosenIssues[0].identifier} to board`
+          : `Added ${chosenIssues.length} tickets to board`,
+      message: "Drag the card anywhere on the canvas to position it.",
+    });
   };
 
   // Ticket callback: Created new Plane ticket (or converted sticky/shape in place!)
