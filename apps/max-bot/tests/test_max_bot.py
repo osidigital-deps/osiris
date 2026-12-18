@@ -199,17 +199,32 @@ def test_daily_digest_enable_disable_and_scheduled_event(monkeypatch):
                     "key": "DEPRE-295",
                     "name": "Keystone Discovery",
                     "priority": "medium",
+                    "assignees": ["Srikanth Doddi"],
+                    "lead": "",
                     "owner": "Srikanth Doddi",
                     "due_date": dt.date(2026, 12, 16),
                     "days_overdue": 2,
                     "url": "https://d3go7t1io89c7p.cloudfront.net/de-presales/browse/DEPRE-295/",
-                }
+                },
+                {
+                    "key": "DEPRE-525",
+                    "name": "Dashboard runs fix",
+                    "priority": "none",
+                    "assignees": [],
+                    "lead": "Ravichandra Ramana",
+                    "owner": "Ravichandra Ramana (Lead)",
+                    "due_date": dt.date(2026, 12, 17),
+                    "days_overdue": 1,
+                    "url": "https://d3go7t1io89c7p.cloudfront.net/de-presales/browse/DEPRE-525/",
+                },
             ],
             "due_today": [
                 {
                     "key": "DEPRE-532",
                     "name": "Ship Max Bot",
                     "priority": "high",
+                    "assignees": ["Srikanth Doddi"],
+                    "lead": "",
                     "owner": "Srikanth Doddi",
                     "due_date": dt.date(2026, 12, 18),
                     "days_overdue": 0,
@@ -231,10 +246,14 @@ def test_daily_digest_enable_disable_and_scheduled_event(monkeypatch):
     assert ev_res["subscriptions_processed"] == 1
     assert ev_res["results"][0]["posted"] is True
     assert len(proactive_posts) == 1
-    assert "9:00 AM Deadline Check-in" in proactive_posts[0]
-    assert "DEPRE-532" in proactive_posts[0]
-    assert "DEPRE-295" in proactive_posts[0]
-    assert "2d overdue" in proactive_posts[0]
+    post = proactive_posts[0]
+    assert "9:00 AM Deadline Check-in" in post
+    assert "**Srikanth Doddi (2)**" in post
+    assert "**Unassigned (1)**" in post
+    assert post.index("**Srikanth Doddi (2)**") < post.index("**Unassigned (1)**")
+    assert post.index("DEPRE-532") < post.index("DEPRE-295")
+    assert "Lead: Ravichandra Ramana" in post
+    assert "2d overdue" in post
 
     # Disable daily digest
     disable_msg = {**enable_msg, "id": "m-dis", "text": "<at>Max</at> disable daily digest"}

@@ -145,12 +145,14 @@ def fetch_due_work_items(
         url = f"{base_url.rstrip('/')}/{slug}/browse/{key}/" if seq is not None else f"{base_url.rstrip('/')}/{slug}/"
 
         assignee_ids = item.get("assignees") or []
-        owners = [member_name_by_id.get(str(uid), "") for uid in assignee_ids if member_name_by_id.get(str(uid))]
-        if not owners and item.get("lead"):
-            lead_name = member_name_by_id.get(str(item["lead"]), "")
-            if lead_name:
-                owners.append(f"{lead_name} (Lead)")
-        owner_label = ", ".join(owners) if owners else "Unassigned"
+        assignees = [member_name_by_id.get(str(uid), "") for uid in assignee_ids if member_name_by_id.get(str(uid))]
+        lead_name = member_name_by_id.get(str(item.get("lead") or ""), "") if item.get("lead") else ""
+        if assignees:
+            owner_label = ", ".join(assignees)
+        elif lead_name:
+            owner_label = f"{lead_name} (Lead)"
+        else:
+            owner_label = "Unassigned"
 
         priority = str(item.get("priority") or "none").lower()
         entry = {
@@ -160,6 +162,8 @@ def fetch_due_work_items(
             "project_identifier": ident,
             "priority": priority,
             "priority_rank": PRIORITY_RANK.get(priority, 5),
+            "assignees": assignees,
+            "lead": lead_name,
             "owner": owner_label,
             "due_date": due_date,
             "days_overdue": max(0, (ref_today - due_date).days),
@@ -188,8 +192,13 @@ def fetch_due_work_items(
     }
 
 
-def format_digest_markdown(digest: dict[str, Any], slot: str = "morning", max_per_section: int = 15) -> str:
-    """Render a crisp, executive-ready Microsoft Teams Markdown digest (zero em dashes)."""
+def format_digest_markdown(
+    digest: dict[str, Any],
+    slot: str = "morning",
+    max_per_section: int = 15,
+    group_by: str = "assignee",
+) -> str:
+    """Render a crisp, executive-ready Microsoft Teams Markdown digest grouped by assignee (zero em dashes)."""
     today: dt.date = digest["today"]
     tomorrow: dt.date = digest["tomorrow"]
     overdue = digest["overdue"]
@@ -212,32 +221,100 @@ def format_digest_markdown(digest: dict[str, Any], slot: str = "morning", max_pe
 
     lines = [
         header,
-        f"**Summary:** {len(overdue)} overdue | {len(due_today)} due today | {len(due_tomorrow)} due tomorrow",
+        f"**Summary:** {len(overdue)} overdue | {len(due_today)} due today | {len(due_tomorrow)} due tomorrow (grouped by assignee)",
         "",
     ]
 
-    def _append_section(title: str, rows: list[dict[str, Any]], show_overdue: bool = False) -> None:
-        if not rows:
-            return
-        lines.append(f"**{title} ({len(rows)})**")
-        for item in rows[:max_per_section]:
-            prio = PRIORITY_BADGE.get(item["priority"], item["priority"].title())
-            extra = (
-                f" ({item['days_overdue']}d overdue, due {item['due_date'].strftime('%b %d')})"
-                if show_overdue
-                else f" (due {item['due_date'].strftime('%b %d')})"
-            )
-            lines.append(
-                f"- [**{item['key']}**]({item['url']}): {item['name']} | "
-                f"**{prio}** | Owner: {item['owner']}{extra}"
-            )
-        if len(rows) > max_per_section:
-            lines.append(f"- *...and {len(rows) - max_per_section} more in Osiris*")
-        lines.append("")
+    if group_by == "assignee":
+        # Bucket order inside each assignee: 0=Due Today, 1=Overdue, 2=Due Tomorrow
+        tagged_items: list[tuple[int, dict[str, Any]]] = []
+        for it in due_today:
+            tagged_items.append((0, it))
+        for it in overdue:
+            tagged_items.append((1, it))
+        for it in due_tomorrow:
+            tagged_items.append((2, it))
 
-    _append_section("Due Today", due_today)
-    _append_section(f"Due Tomorrow ({tomorrow.strftime('%a, %b %d')})", due_tomorrow)
-    _append_section("Overdue", overdue, show_overdue=True)
+        grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        for bucket, item in tagged_items:
+            raw_assignees = item.get("assignees")
+            if isinstance(raw_assignees, list):
+                names = [str(n).strip() for n in raw_assignees if str(n).strip()]
+            else:
+                # Backwards compatibility for callers/tests passing only `owner`
+                owner_str = str(item.get("owner") or "").strip()
+                if not owner_str or owner_str.lower() == "unassigned" or owner_str.endswith("(Lead)"):
+                    names = []
+                else:
+                    names = [p.strip() for p in owner_str.split(",") if p.strip()]
+            if not names:
+                names = ["Unassigned"]
+            for person in names:
+                grouped.setdefault(person, []).append((bucket, item))
+
+        def _assignee_sort_key(pair: tuple[str, list[tuple[int, dict[str, Any]]]]) -> tuple[int, int, int, str]:
+            person, entries = pair
+            is_unassigned = 1 if person == "Unassigned" else 0
+            best_prio = min(PRIORITY_RANK.get(str(e[1].get("priority") or "none").lower(), 5) for e in entries)
+            return (is_unassigned, -len(entries), best_prio, person.lower())
+
+        for person, entries in sorted(grouped.items(), key=_assignee_sort_key):
+            entries.sort(
+                key=lambda pair: (
+                    pair[0],
+                    PRIORITY_RANK.get(str(pair[1].get("priority") or "none").lower(), 5),
+                    -int(pair[1].get("days_overdue") or 0),
+                    str(pair[1].get("key") or ""),
+                )
+            )
+            lines.append(f"**{person} ({len(entries)})**")
+            for bucket, item in entries[:max_per_section]:
+                prio_key = str(item.get("priority") or "none").lower()
+                prio_part = f" | **{PRIORITY_BADGE[prio_key]}**" if prio_key in ("urgent", "high") else ""
+                if bucket == 0:
+                    status_part = f"**Due Today** ({item['due_date'].strftime('%b %d')})"
+                elif bucket == 1:
+                    status_part = f"**{item['days_overdue']}d overdue** (due {item['due_date'].strftime('%b %d')})"
+                else:
+                    status_part = f"**Due Tomorrow** ({item['due_date'].strftime('%b %d')})"
+
+                lead_part = ""
+                if person == "Unassigned":
+                    lead_name = str(item.get("lead") or "").strip()
+                    if not lead_name and str(item.get("owner") or "").endswith("(Lead)"):
+                        lead_name = str(item["owner"]).replace("(Lead)", "").strip()
+                    if lead_name:
+                        lead_part = f" | Lead: {lead_name}"
+
+                lines.append(
+                    f"- [**{item['key']}**]({item['url']}): {item['name']}{prio_part} | {status_part}{lead_part}"
+                )
+            if len(entries) > max_per_section:
+                lines.append(f"- *...and {len(entries) - max_per_section} more in Osiris*")
+            lines.append("")
+    else:
+        def _append_section(title: str, rows: list[dict[str, Any]], show_overdue: bool = False) -> None:
+            if not rows:
+                return
+            lines.append(f"**{title} ({len(rows)})**")
+            for item in rows[:max_per_section]:
+                prio = PRIORITY_BADGE.get(item["priority"], item["priority"].title())
+                extra = (
+                    f" ({item['days_overdue']}d overdue, due {item['due_date'].strftime('%b %d')})"
+                    if show_overdue
+                    else f" (due {item['due_date'].strftime('%b %d')})"
+                )
+                lines.append(
+                    f"- [**{item['key']}**]({item['url']}): {item['name']} | "
+                    f"**{prio}** | Owner: {item['owner']}{extra}"
+                )
+            if len(rows) > max_per_section:
+                lines.append(f"- *...and {len(rows) - max_per_section} more in Osiris*")
+            lines.append("")
+
+        _append_section("Due Today", due_today)
+        _append_section(f"Due Tomorrow ({tomorrow.strftime('%a, %b %d')})", due_tomorrow)
+        _append_section("Overdue", overdue, show_overdue=True)
 
     lines.append(
         "Reply with `@Max update <TICKET-ID> ...` or `@Max create a ticket for this` to take action right here."
