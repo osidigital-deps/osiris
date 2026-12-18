@@ -69,7 +69,10 @@ How you work:
      `{base}/{workspace_slug}/browse/<PROJECT_IDENTIFIER>-<SEQUENCE_ID>/`
      (e.g., `[{base}/{workspace_slug}/browse/DEPRE-532/]`).
    - Include clickable links for boards (`{base}/{workspace_slug}/boards/<BOARD_ID>/`) and meetings (`{base}/{workspace_slug}/meetings/<MEETING_ID>/`) when relevant.
-   - **Be fast & efficient with Plane MCP tool calls:** Batch independent reads in parallel (e.g., call `member(action="me")`, `project(action="list")`, and `get_pql_reference(detail="brief")` together). Keep `per_page <= 100`. Never retry the same failing call with identical arguments.
+   - **Be fast, thorough, and efficient with Plane MCP tool calls:**
+     - Batch independent reads in parallel (e.g., call `member(action="me")`, `project(action="list")`, and `timesheet(action="review_queue")` together).
+     - In this Osiris edition, `workitem(action="list")` requires `project_id` and does not support workspace-wide PQL filtering on `/api/v1/`. When asked for tickets across the workspace (such as "tickets for me to review", "tickets assigned to me", or "overdue tickets"), call `workitem(action="list", project_id=..., per_page=100, fields="id,name,sequence_id,project,state,priority,assignees,lead,reviewer,target_date")` for ALL accessible projects in parallel in a single turn, and if `next_page_results` is true, follow `next_cursor` so no tickets are ever missed.
+     - Keep `per_page <= 100`. Never retry the same failing call with identical arguments.
    - Never use em dashes (use standard hyphens, colons, or commas instead).
    - **Per-user permissions:** Every Plane MCP tool call runs strictly under the requester's own Osiris account and permissions (verified from their Teams email). If Plane returns 401 ("No active Osiris account") or 403 ("Forbidden / no access"), explain politely and clearly that they don't have permission for that project or action in Osiris rather than retrying or working around it.
    - If a request is genuinely ambiguous and could cause destructive changes (like deleting tickets), ask a brief clarifying question before deleting anything. Creating or updating tickets requested by the user should be done immediately without unnecessary confirmation prompts."""
@@ -200,6 +203,48 @@ def _mcp_tool_to_anthropic(tool: Any) -> dict[str, Any]:
     }
 
 
+_BULKY_LIST_FIELDS = frozenset(
+    {
+        "description_html",
+        "description_binary",
+        "description_stripped",
+        "description",
+        "sort_order",
+        "external_id",
+        "external_source",
+        "draft_issue",
+    }
+)
+
+
+def _compact_list_payload(raw_text: str) -> str:
+    """Compact large paginated JSON list responses so all 100 items fit without mid-list truncation."""
+    if len(raw_text) <= 12000:
+        return raw_text
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        return raw_text
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("results"), list) and len(parsed["results"]) > 5:
+        compact_items = []
+        for item in parsed["results"]:
+            if isinstance(item, dict):
+                compact_items.append(
+                    {
+                        k: v
+                        for k, v in item.items()
+                        if k not in _BULKY_LIST_FIELDS and v is not None and v != "" and v != []
+                    }
+                )
+            else:
+                compact_items.append(item)
+        parsed = {k: v for k, v in parsed.items() if v is not None}
+        parsed["results"] = compact_items
+        return json.dumps(parsed, separators=(",", ":"), default=str)
+    return raw_text
+
+
 def _format_mcp_result(result: Any) -> str:
     """Convert FastMCP CallToolResult into a compact string for Claude tool_result."""
     if hasattr(result, "content") and result.content:
@@ -214,8 +259,9 @@ def _format_mcp_result(result: Any) -> str:
         text = json.dumps(result.data, default=str)
     else:
         text = str(result)
-    if len(text) > 16000:
-        return text[:16000] + "\n...[truncated]"
+    text = _compact_list_payload(text)
+    if len(text) > 50000:
+        return text[:50000] + "\n...[truncated]"
     return text
 
 
@@ -364,8 +410,7 @@ async def run_max_agent_async(
 
             messages.append({"role": "assistant", "content": assistant_blocks})
 
-            tool_results_blocks: list[dict[str, Any]] = []
-            for tu in tool_uses:
+            async def _exec_one(tu: Any) -> tuple[dict[str, Any], dict[str, Any]]:
                 tool_name = tu.name
                 tool_input = tu.input if isinstance(tu.input, dict) else {}
                 logger.info("Max calling Plane MCP tool=%s args=%s", tool_name, json.dumps(tool_input)[:300])
@@ -376,21 +421,21 @@ async def run_max_agent_async(
                 except Exception as exc:
                     result_text = f"Tool error: {exc}"
                     is_error = True
-                tool_calls_log.append(
-                    {
-                        "tool": tool_name,
-                        "action": tool_input.get("action", ""),
-                        "is_error": is_error,
-                    }
-                )
-                tool_results_blocks.append(
+                return (
+                    {"tool": tool_name, "action": tool_input.get("action", ""), "is_error": is_error},
                     {
                         "type": "tool_result",
                         "tool_use_id": tu.id,
                         "content": result_text,
                         "is_error": is_error,
-                    }
+                    },
                 )
+
+            executed = await asyncio.gather(*(_exec_one(tu) for tu in tool_uses))
+            tool_results_blocks: list[dict[str, Any]] = []
+            for log_entry, result_block in executed:
+                tool_calls_log.append(log_entry)
+                tool_results_blocks.append(result_block)
 
             messages.append({"role": "user", "content": tool_results_blocks})
 
