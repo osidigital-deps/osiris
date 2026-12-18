@@ -1,0 +1,360 @@
+"""Anthropic Claude + Plane MCP agent loop for Max.
+
+Connects to Plane MCP (either remote Streamable HTTP via PLANE_MCP_URL or
+in-process plane_mcp FastMCP server) using fastmcp.Client, exposes Plane MCP
+tools to Claude via the Anthropic API (ANTHROPIC_API_KEY), and executes
+multi-step tool calls to answer questions and take real actions in Plane/Osiris.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from typing import Any
+
+logger = logging.getLogger("max_bot.mcp_agent")
+
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
+FALLBACK_CLAUDE_MODEL = "claude-opus-5-5"
+DEFAULT_ALLOWED_MCP_TOOLS = (
+    "workspace",
+    "project",
+    "workitem",
+    "workitem_comment",
+    "state",
+    "label",
+    "member",
+    "cycle",
+    "module",
+    "board",
+    "meeting",
+    "timesheet",
+    "get_pql_reference",
+)
+
+
+def _allowed_tool_names() -> set[str] | None:
+    raw = (os.environ.get("MAX_ALLOWED_MCP_TOOLS") or "").strip()
+    if raw == "*":
+        return None
+    if raw:
+        return {item.strip() for item in raw.split(",") if item.strip()}
+    return set(DEFAULT_ALLOWED_MCP_TOOLS)
+
+
+def _build_system_prompt(plane_base_url: str, workspace_slug: str) -> str:
+    base = plane_base_url.rstrip("/")
+    return f"""You are **Max**, OSI Digital's AI assistant for **Osiris** (Plane) inside Microsoft Teams.
+
+You are connected live to the Osiris workspace `{workspace_slug}` ({base}/{workspace_slug}) through the **Plane MCP** tools.
+
+How you work:
+1. **Read full group chat context carefully.** When someone in a Teams group chat or channel says "create a ticket for this", "assign it to <name>", or asks about what was just discussed, extract the exact task title, rich technical description, acceptance criteria, assignee, priority, and due date from the prior chat messages.
+2. **Always use Plane MCP tools for real data and actions.** Never guess project IDs, member UUIDs, state IDs, or ticket numbers:
+   - Call `project(action="list")` to pick the right project (if the chat doesn't name a specific project and there's an obvious default like DE Presales, pick the clearest match and mention which project you placed it in).
+   - Call `member(action="list_workspace")` or `member(action="list_project", project_id=...)` to map a teammate's name (e.g. "Srikanth", "Shivudu", "Lokanath") to their Plane user UUID before passing `assignees=[uuid]` to `workitem(action="create")`.
+   - When creating a ticket via `workitem(action="create")`, write a clear, detailed `description_html` (with Context, Action Items / Acceptance Criteria, and Source: Microsoft Teams discussion) so the ticket is immediately actionable.
+   - You can also search/list/update tickets (`workitem`), add comments (`workitem_comment`), manage infinite-canvas **Boards & Architecture Diagrams** (`board`), query **Meetings** (`meeting`), and check/log **Timesheets** (`timesheet`).
+3. **Reply cleanly for Microsoft Teams:**
+   - Keep replies crisp, structured with clean bullet points, and scannable in Teams chat.
+   - Always include clickable Osiris links for created or referenced tickets using:
+     `{base}/{workspace_slug}/browse/<PROJECT_IDENTIFIER>-<SEQUENCE_ID>/`
+     (e.g., `[{base}/{workspace_slug}/browse/DEPRE-532/]`).
+   - Include clickable links for boards (`{base}/{workspace_slug}/boards/<BOARD_ID>/`) and meetings (`{base}/{workspace_slug}/meetings/<MEETING_ID>/`) when relevant.
+   - Never use em dashes (use standard hyphens, colons, or commas instead).
+   - **Per-user permissions:** Every Plane MCP tool call runs strictly under the requester's own Osiris account and permissions (verified from their Teams email). If Plane returns 401 ("No active Osiris account") or 403 ("Forbidden / no access"), explain politely and clearly that they don't have permission for that project or action in Osiris rather than retrying or working around it.
+   - If a request is genuinely ambiguous and could cause destructive changes (like deleting tickets), ask a brief clarifying question before deleting anything. Creating or updating tickets requested by the user should be done immediately without unnecessary confirmation prompts."""
+
+
+def mint_user_acting_token(email: str, service_token: str, ttl_seconds: int = 300) -> str:
+    """Mint a short-lived HMAC-signed per-user Plane API token (max_act.<b64>.<sig>).
+
+    Plane's APIKeyAuthentication verifies this token using MAX_BOT_SERVICE_TOKEN and
+    authenticates request.user as the exact active Plane user with that email, enforcing
+    all workspace, project, role, and private-meeting permissions natively.
+    """
+    clean_email = (email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise ValueError("A valid user email is required for per-user Plane permissions")
+    if not service_token.strip():
+        raise ValueError("MAX_BOT_SERVICE_TOKEN is required for per-user Plane permissions")
+    payload = json.dumps({"email": clean_email, "exp": int(time.time()) + ttl_seconds}, separators=(",", ":"))
+    payload_b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+    sig_hex = hmac.new(
+        service_token.strip().encode("utf-8"),
+        payload_b64.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"max_act.{payload_b64}.{sig_hex}"
+
+
+def resolve_plane_api_credential(sender_email: str) -> str:
+    """Return the per-user signed acting token for sender_email (strict RBAC by default)."""
+    service_token = (os.environ.get("MAX_BOT_SERVICE_TOKEN") or "").strip()
+    if service_token:
+        if not sender_email or "@" not in sender_email:
+            raise PermissionError(
+                "I couldn't verify your corporate email from Microsoft Teams, so I can't run Osiris actions on your behalf."
+            )
+        return mint_user_acting_token(sender_email, service_token)
+
+    if (os.environ.get("ALLOW_SHARED_PLANE_API_KEY") or "").strip() == "1":
+        fallback = (os.environ.get("PLANE_API_KEY") or "").strip()
+        if fallback:
+            return fallback
+
+    raise RuntimeError("MAX_BOT_SERVICE_TOKEN is not configured for per-user Plane authentication")
+
+
+@asynccontextmanager
+async def _open_plane_mcp_client(plane_api_credential: str, workspace_slug: str = ""):
+    """Open a real Plane MCP client session scoped strictly to this user's credential."""
+    from fastmcp import Client
+
+    mcp_url = (os.environ.get("PLANE_MCP_URL") or "").strip()
+    slug = (workspace_slug or os.environ.get("PLANE_WORKSPACE_SLUG") or "de-presales").strip()
+
+    if mcp_url:
+        from fastmcp.client.transports import StreamableHttpTransport
+
+        headers: dict[str, str] = {
+            "x-workspace-slug": slug,
+            "Authorization": f"Bearer {plane_api_credential}",
+            "x-api-key": plane_api_credential,
+        }
+        transport = StreamableHttpTransport(url=mcp_url, headers=headers)
+        async with Client(transport) as client:
+            yield client
+        return
+
+    # In-process Plane MCP server (bundled from apps/mcp-server) scoped to this request's user token
+    prev_key = os.environ.get("PLANE_API_KEY")
+    prev_slug = os.environ.get("PLANE_WORKSPACE_SLUG")
+    os.environ["PLANE_API_KEY"] = plane_api_credential
+    if slug:
+        os.environ["PLANE_WORKSPACE_SLUG"] = slug
+    try:
+        from plane_mcp.server import get_stdio_mcp
+
+        server = get_stdio_mcp()
+        async with Client(server) as client:
+            yield client
+    finally:
+        if prev_key is None:
+            os.environ.pop("PLANE_API_KEY", None)
+        else:
+            os.environ["PLANE_API_KEY"] = prev_key
+        if prev_slug is None:
+            os.environ.pop("PLANE_WORKSPACE_SLUG", None)
+        else:
+            os.environ["PLANE_WORKSPACE_SLUG"] = prev_slug
+
+
+def _mcp_tool_to_anthropic(tool: Any) -> dict[str, Any]:
+    schema = getattr(tool, "inputSchema", None) or {"type": "object", "properties": {}}
+    if not isinstance(schema, dict):
+        schema = {"type": "object", "properties": {}}
+    schema.setdefault("type", "object")
+    return {
+        "name": tool.name,
+        "description": (getattr(tool, "description", None) or tool.name)[:4000],
+        "input_schema": schema,
+    }
+
+
+def _format_mcp_result(result: Any) -> str:
+    """Convert FastMCP CallToolResult into a compact string for Claude tool_result."""
+    if hasattr(result, "content") and result.content:
+        parts: list[str] = []
+        for item in result.content:
+            if hasattr(item, "text") and item.text is not None:
+                parts.append(str(item.text))
+            else:
+                parts.append(str(item))
+        text = "\n".join(parts)
+    elif hasattr(result, "data") and result.data is not None:
+        text = json.dumps(result.data, default=str)
+    else:
+        text = str(result)
+    if len(text) > 16000:
+        return text[:16000] + "\n...[truncated]"
+    return text
+
+
+def _call_anthropic_with_fallback(
+    client: Any,
+    model_candidates: list[str],
+    system_prompt: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+) -> tuple[Any, str]:
+    last_exc: Exception | None = None
+    for model in model_candidates:
+        try:
+            resp = client.messages.create(
+                model=model,
+                max_tokens=2048,
+                system=system_prompt,
+                messages=messages,
+                tools=tools,
+            )
+            return resp, getattr(resp, "model", model)
+        except Exception as exc:
+            logger.warning("Anthropic model %s failed: %s", model, exc)
+            last_exc = exc
+            continue
+    raise RuntimeError(f"All Anthropic models failed: {last_exc}")
+
+
+async def run_max_agent_async(
+    user_message: str,
+    chat_history: list[dict[str, str]] | None = None,
+    sender_name: str = "",
+    sender_email: str = "",
+    conversation_type: str = "",
+    workspace_slug: str = "",
+    max_tool_rounds: int = 10,
+) -> dict[str, Any]:
+    """Run Max's Anthropic Claude + Plane MCP agentic loop and return {reply, model, tool_calls}."""
+    # Resolve per-user Plane credential FIRST so missing/invalid email fails fast before calling Claude
+    plane_api_credential = resolve_plane_api_credential(sender_email)
+
+    api_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY is not configured on Max Lambda")
+
+    plane_base_url = (os.environ.get("PLANE_BASE_URL") or "https://d3go7t1io89c7p.cloudfront.net").strip()
+    slug = (workspace_slug or os.environ.get("PLANE_WORKSPACE_SLUG") or "de-presales").strip()
+
+    preferred_model = (os.environ.get("MAX_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL).strip()
+    model_candidates = [preferred_model]
+    for fallback in (DEFAULT_CLAUDE_MODEL, FALLBACK_CLAUDE_MODEL, "claude-sonnet-4-20250514"):
+        if fallback not in model_candidates:
+            model_candidates.append(fallback)
+
+    import anthropic
+
+    anthropic_client = anthropic.Anthropic(api_key=api_key, timeout=90.0)
+    system_prompt = _build_system_prompt(plane_base_url, slug)
+
+    # Compose rich Teams context payload for Claude
+    context_lines: list[str] = []
+    if conversation_type:
+        context_lines.append(f"Teams context: {conversation_type}")
+    if sender_name or sender_email:
+        who = sender_name + (f" ({sender_email})" if sender_email else "")
+        context_lines.append(f"Requester: {who}")
+
+    history = chat_history or []
+    if history:
+        context_lines.append("\nRecent Teams chat discussion (oldest to newest):")
+        for msg in history[-25:]:
+            s = str(msg.get("sender") or "Team Member")
+            t = str(msg.get("text") or "").strip()
+            if t:
+                context_lines.append(f"- {s}: {t}")
+
+    context_lines.append(f"\nCurrent request for Max:\n{user_message.strip()}")
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "\n".join(context_lines)}]
+
+    tool_calls_log: list[dict[str, Any]] = []
+    model_used = preferred_model
+    allowed = _allowed_tool_names()
+
+    async with _open_plane_mcp_client(plane_api_credential=plane_api_credential, workspace_slug=slug) as mcp_client:
+        raw_tools = await mcp_client.list_tools()
+        anthropic_tools = [
+            _mcp_tool_to_anthropic(t)
+            for t in raw_tools
+            if (allowed is None or t.name in allowed)
+        ]
+
+        for _round in range(max_tool_rounds):
+            resp, model_used = _call_anthropic_with_fallback(
+                client=anthropic_client,
+                model_candidates=model_candidates,
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=anthropic_tools,
+            )
+
+            # Serialize assistant content blocks cleanly for the next turn
+            assistant_blocks: list[dict[str, Any]] = []
+            tool_uses: list[Any] = []
+            text_parts: list[str] = []
+
+            for block in resp.content:
+                btype = getattr(block, "type", "")
+                if btype == "text":
+                    text_parts.append(block.text)
+                    assistant_blocks.append({"type": "text", "text": block.text})
+                elif btype == "tool_use":
+                    tool_uses.append(block)
+                    assistant_blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": block.id,
+                            "name": block.name,
+                            "input": block.input,
+                        }
+                    )
+
+            if not tool_uses or resp.stop_reason != "tool_use":
+                final_reply = "\n".join(p.strip() for p in text_parts if p.strip()).strip()
+                if not final_reply:
+                    final_reply = "Done! Let me know if you'd like me to do anything else in Osiris."
+                return {
+                    "reply": final_reply,
+                    "model": model_used,
+                    "tool_calls": tool_calls_log,
+                }
+
+            messages.append({"role": "assistant", "content": assistant_blocks})
+
+            tool_results_blocks: list[dict[str, Any]] = []
+            for tu in tool_uses:
+                tool_name = tu.name
+                tool_input = tu.input if isinstance(tu.input, dict) else {}
+                logger.info("Max calling Plane MCP tool=%s args=%s", tool_name, json.dumps(tool_input)[:300])
+                try:
+                    mcp_res = await mcp_client.call_tool(tool_name, tool_input)
+                    result_text = _format_mcp_result(mcp_res)
+                    is_error = bool(getattr(mcp_res, "isError", False))
+                except Exception as exc:
+                    result_text = f"Tool error: {exc}"
+                    is_error = True
+                tool_calls_log.append(
+                    {
+                        "tool": tool_name,
+                        "action": tool_input.get("action", ""),
+                        "is_error": is_error,
+                    }
+                )
+                tool_results_blocks.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tu.id,
+                        "content": result_text,
+                        "is_error": is_error,
+                    }
+                )
+
+            messages.append({"role": "user", "content": tool_results_blocks})
+
+    return {
+        "reply": "I ran several steps in Osiris and hit the tool-call limit. Please ask a follow-up if anything still needs to be updated.",
+        "model": model_used,
+        "tool_calls": tool_calls_log,
+    }
+
+
+def run_max_agent(**kwargs: Any) -> dict[str, Any]:
+    """Synchronous entrypoint for AWS Lambda handler."""
+    return asyncio.run(run_max_agent_async(**kwargs))

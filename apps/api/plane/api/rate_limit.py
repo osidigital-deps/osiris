@@ -19,6 +19,9 @@ class ApiKeyRateThrottle(SimpleRateThrottle):
         if not api_key:
             return None  # Allow the request if there's no API key
 
+        if api_key.startswith("max_act.") and getattr(request, "user", None) and request.user.is_authenticated:
+            return f"{self.scope}:max_user:{request.user.id}"
+
         # Use the API key as part of the cache key
         return f"{self.scope}:{api_key}"
 

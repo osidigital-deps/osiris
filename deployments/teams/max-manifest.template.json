@@ -1,0 +1,81 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.25",
+  "version": "${TEAMS_APP_VERSION}",
+  "id": "${TEAMS_APP_ID}",
+  "supportsChannelFeatures": "tier1",
+  "developer": {
+    "name": "OSI Digital",
+    "websiteUrl": "https://${OSIRIS_DOMAIN}",
+    "privacyUrl": "https://${OSIRIS_DOMAIN}",
+    "termsOfUseUrl": "https://${OSIRIS_DOMAIN}"
+  },
+  "name": {
+    "short": "Max",
+    "full": "Max - Osiris AI Assistant"
+  },
+  "description": {
+    "short": "AI assistant for Osiris (Plane) tickets, boards, and meetings",
+    "full": "Max is OSI Digital's AI assistant powered by Claude and Plane MCP. Mention @Max in any group chat or Team channel to turn discussions into detailed Osiris tickets, assign owners, inspect boards, or answer project questions with per-user Osiris permissions."
+  },
+  "icons": {
+    "outline": "outline.png",
+    "color": "color.png"
+  },
+  "accentColor": "#3E63DD",
+  "bots": [
+    {
+      "botId": "${TEAMS_BOT_APP_ID}",
+      "scopes": ["personal", "team", "groupChat"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal", "team", "groupChat"],
+          "commands": [
+            {
+              "title": "create a ticket for this",
+              "description": "Turn the recent group chat discussion into a detailed Osiris ticket"
+            },
+            {
+              "title": "what is on my plate",
+              "description": "List your open and overdue Osiris work items"
+            },
+            {
+              "title": "list projects",
+              "description": "Show Osiris projects you have access to"
+            },
+            {
+              "title": "list boards",
+              "description": "Show infinite canvas & architecture boards in Osiris"
+            },
+            {
+              "title": "help",
+              "description": "Show what Max can do in Osiris"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": ["identity", "messageTeamMembers"],
+  "webApplicationInfo": {
+    "id": "${TEAMS_BOT_APP_ID}",
+    "resource": "api://${OSIRIS_DOMAIN}/${TEAMS_BOT_APP_ID}"
+  },
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        {
+          "name": "ChatMessage.Read.Chat",
+          "type": "Application"
+        },
+        {
+          "name": "ChannelMessage.Read.Group",
+          "type": "Application"
+        }
+      ]
+    }
+  },
+  "validDomains": ["${OSIRIS_DOMAIN}"]
+}

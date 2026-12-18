@@ -571,6 +571,7 @@ TEAMS_BOT_APP_PASSWORD = os.environ.get("TEAMS_BOT_APP_PASSWORD", "").strip().st
 TEAMS_BOT_TENANT_ID = os.environ.get("TEAMS_BOT_TENANT_ID", "").strip().strip('"').strip("'")
 TEAMS_BOT_DEFAULT_WORKSPACE = os.environ.get("TEAMS_BOT_DEFAULT_WORKSPACE", "").strip().strip('"').strip("'")
 TEAMS_BOT_ASYNC_MESSAGES = os.environ.get("TEAMS_BOT_ASYNC_MESSAGES", "0") == "1"
+MAX_BOT_SERVICE_TOKEN = os.environ.get("MAX_BOT_SERVICE_TOKEN", "").strip().strip('"').strip("'")
 
 
 def _parse_teams_allowed_hosts(raw: str) -> list[str]:
