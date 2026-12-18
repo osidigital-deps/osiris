@@ -121,8 +121,11 @@ vars_map = {
     "PLANE_BASE_URL": os.environ.get("PLANE_BASE_URL", "https://d3go7t1io89c7p.cloudfront.net"),
     "PLANE_WORKSPACE_SLUG": os.environ.get("PLANE_WORKSPACE_SLUG", "de-presales"),
     "CONTEXT_TABLE_NAME": os.environ.get("MAX_CONTEXT_TABLE", "osiris-max-chat-context"),
-    "MAX_CLAUDE_MODEL": os.environ.get("MAX_CLAUDE_MODEL", "claude-sonnet-4-5-20250929"),
+    "MAX_CLAUDE_MODEL": os.environ.get("MAX_CLAUDE_MODEL", "claude-opus-5-5"),
+    "MAX_BOT_EMAIL_DOMAIN_ALIASES": os.environ.get("MAX_BOT_EMAIL_DOMAIN_ALIASES", "osius.com=osidigital.com"),
 }
+if os.environ.get("MAX_BOT_EMAIL_MAP"):
+    vars_map["MAX_BOT_EMAIL_MAP"] = os.environ["MAX_BOT_EMAIL_MAP"]
 if os.environ.get("PLANE_MCP_URL"):
     vars_map["PLANE_MCP_URL"] = os.environ["PLANE_MCP_URL"]
 print(json.dumps({"Variables": vars_map}))

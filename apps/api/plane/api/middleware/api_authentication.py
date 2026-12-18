@@ -69,6 +69,9 @@ class APIKeyAuthentication(authentication.BaseAuthentication):
             raise AuthenticationFailed("Acting token expired or invalid")
 
         user = User.objects.filter(email__iexact=email, is_active=True).first()
+        if not user and email.endswith("@osius.com"):
+            alt_email = email[:-len("@osius.com")] + "@osidigital.com"
+            user = User.objects.filter(email__iexact=alt_email, is_active=True).first()
         if not user:
             raise AuthenticationFailed(f"No active Osiris account found for {email}")
 

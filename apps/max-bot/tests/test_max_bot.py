@@ -85,10 +85,13 @@ def test_agent_endpoint_requires_bearer_token_and_email_rbac(monkeypatch):
     assert json.loads(res_ok["body"])["reply"] == "Created DEPRE-540"
 
 
-def test_per_user_acting_token_minting():
+def test_per_user_acting_token_minting(monkeypatch):
     tok = mcp_agent.mint_user_acting_token("SDODDI@OSIUS.COM", "my-svc-secret", ttl_seconds=300)
     assert tok.startswith("max_act.")
     assert len(tok.split(".")) == 3
+    assert mcp_agent.normalize_osiris_email("sdeshi@osius.com") == "sdeshi@osidigital.com"
+    monkeypatch.setenv("MAX_BOT_EMAIL_MAP", "sdoddi@osius.com=srikanth.cloudarch@gmail.com")
+    assert mcp_agent.normalize_osiris_email("SDODDI@OSIUS.COM") == "srikanth.cloudarch@gmail.com"
 
 
 def test_teams_passive_group_chat_buffering_and_mention_context(monkeypatch):

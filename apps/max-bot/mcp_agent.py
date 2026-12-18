@@ -21,8 +21,8 @@ from typing import Any
 
 logger = logging.getLogger("max_bot.mcp_agent")
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
-FALLBACK_CLAUDE_MODEL = "claude-opus-5-5"
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+FALLBACK_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
 DEFAULT_ALLOWED_MCP_TOOLS = (
     "workspace",
     "project",
@@ -95,15 +95,44 @@ def mint_user_acting_token(email: str, service_token: str, ttl_seconds: int = 30
     return f"max_act.{payload_b64}.{sig_hex}"
 
 
+def normalize_osiris_email(sender_email: str) -> str:
+    """Map corporate Microsoft Teams UPN/email aliases (e.g. @osius.com -> @osidigital.com) to Osiris emails."""
+    clean = (sender_email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return clean
+
+    # 1. Explicit per-user map: MAX_BOT_EMAIL_MAP="a@osius.com=a@gmail.com,b@osius.com=b@osidigital.com"
+    raw_map = (os.environ.get("MAX_BOT_EMAIL_MAP") or "").strip()
+    if raw_map:
+        for pair in raw_map.split(","):
+            if "=" not in pair:
+                continue
+            src, dst = pair.split("=", 1)
+            if src.strip().lower() == clean and dst.strip():
+                return dst.strip().lower()
+
+    # 2. Corporate domain aliases: MAX_BOT_EMAIL_DOMAIN_ALIASES="osius.com=osidigital.com"
+    raw_domains = (os.environ.get("MAX_BOT_EMAIL_DOMAIN_ALIASES") or "osius.com=osidigital.com").strip()
+    local, domain = clean.rsplit("@", 1)
+    for pair in raw_domains.split(","):
+        if "=" not in pair:
+            continue
+        src_dom, dst_dom = pair.split("=", 1)
+        if src_dom.strip().lower() == domain and dst_dom.strip():
+            return f"{local}@{dst_dom.strip().lower()}"
+    return clean
+
+
 def resolve_plane_api_credential(sender_email: str) -> str:
     """Return the per-user signed acting token for sender_email (strict RBAC by default)."""
     service_token = (os.environ.get("MAX_BOT_SERVICE_TOKEN") or "").strip()
     if service_token:
-        if not sender_email or "@" not in sender_email:
+        resolved_email = normalize_osiris_email(sender_email)
+        if not resolved_email or "@" not in resolved_email:
             raise PermissionError(
                 "I couldn't verify your corporate email from Microsoft Teams, so I can't run Osiris actions on your behalf."
             )
-        return mint_user_acting_token(sender_email, service_token)
+        return mint_user_acting_token(resolved_email, service_token)
 
     if (os.environ.get("ALLOW_SHARED_PLANE_API_KEY") or "").strip() == "1":
         fallback = (os.environ.get("PLANE_API_KEY") or "").strip()
