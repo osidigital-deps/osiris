@@ -12,7 +12,7 @@ import pytest
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from plane.db.models import Board, Project, ProjectMember, User, Workspace, WorkspaceMember
+from plane.db.models import Board, Issue, Project, ProjectMember, State, User, Workspace, WorkspaceMember
 
 
 def _mint_acting_token(email: str, secret: str, exp_offset: int = 300) -> str:
@@ -88,3 +88,81 @@ class TestMaxBotPerUserAuth:
         settings.MAX_BOT_SERVICE_TOKEN = ""
         disabled_res = client.get(boards_url, HTTP_X_API_KEY=member_tok)
         assert disabled_res.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+
+    @pytest.mark.django_db
+    def test_workspace_wide_and_project_pql_reviewer_lead_filtering(self, settings):
+        settings.MAX_BOT_SERVICE_TOKEN = "max-svc-pql-secret"
+
+        reviewer_user = User.objects.create(
+            email="reviewer@osidigital.com",
+            username="reviewer_user",
+            first_name="Srikanth",
+            last_name="Doddi",
+            is_active=True,
+        )
+        other_user = User.objects.create(
+            email="other@osidigital.com",
+            username="other_user",
+            first_name="Other",
+            last_name="Member",
+            is_active=True,
+        )
+
+        ws = Workspace.objects.create(name="DE Presales", slug="de-presales-pql", owner=reviewer_user)
+        WorkspaceMember.objects.create(workspace=ws, member=reviewer_user, role=20, is_active=True)
+        WorkspaceMember.objects.create(workspace=ws, member=other_user, role=15, is_active=True)
+
+        proj_a = Project.objects.create(workspace=ws, name="DE Presales", identifier="DEPRE", created_by=reviewer_user)
+        proj_b = Project.objects.create(workspace=ws, name="DE 2027", identifier="DE27", created_by=reviewer_user)
+        proj_secret = Project.objects.create(workspace=ws, name="Private Proj", identifier="PRIV", created_by=other_user)
+
+        ProjectMember.objects.create(workspace=ws, project=proj_a, member=reviewer_user, role=20, is_active=True)
+        ProjectMember.objects.create(workspace=ws, project=proj_b, member=reviewer_user, role=20, is_active=True)
+        # reviewer_user is NOT a member of proj_secret!
+        ProjectMember.objects.create(workspace=ws, project=proj_secret, member=other_user, role=20, is_active=True)
+
+        st_a_open = State.objects.create(workspace=ws, project=proj_a, name="In Progress", group="started", color="#f59e0b", sequence=1000)
+        st_a_done = State.objects.create(workspace=ws, project=proj_a, name="Done", group="completed", color="#22c55e", sequence=2000)
+        st_b_open = State.objects.create(workspace=ws, project=proj_b, name="Todo", group="unstarted", color="#3b82f6", sequence=1000)
+        st_s_open = State.objects.create(workspace=ws, project=proj_secret, name="Todo", group="unstarted", color="#3b82f6", sequence=1000)
+
+        t_open_rev = Issue.objects.create(workspace=ws, project=proj_a, name="Open Review Item", state=st_a_open, reviewer=reviewer_user, created_by=other_user)
+        t_done_rev = Issue.objects.create(workspace=ws, project=proj_a, name="Done Review Item", state=st_a_done, reviewer=reviewer_user, created_by=other_user)
+        t_lead_b = Issue.objects.create(workspace=ws, project=proj_b, name="Lead Item in B", state=st_b_open, lead=reviewer_user, created_by=other_user)
+        # Even if set as reviewer on proj_secret, user has NO project access so it MUST be hidden!
+        Issue.objects.create(workspace=ws, project=proj_secret, name="Secret Review Item", state=st_s_open, reviewer=reviewer_user, created_by=other_user)
+
+        client = APIClient()
+        tok = _mint_acting_token("reviewer@osius.com", settings.MAX_BOT_SERVICE_TOKEN)
+
+        # 1. Workspace-wide PQL: open items where currentUser() is reviewer
+        ws_url = f"/api/v1/workspaces/{ws.slug}/work-items/"
+        res_open = client.get(
+            ws_url,
+            {"pql": "reviewer = currentUser() AND stateGroup IN openStates()"},
+            HTTP_X_API_KEY=tok,
+        )
+        assert res_open.status_code == status.HTTP_200_OK
+        ids_open = [str(item["id"]) for item in res_open.data["results"]]
+        assert ids_open == [str(t_open_rev.id)]
+
+        # 2. Workspace-wide PQL: all items where currentUser() is reviewer (both open & done, still excludes proj_secret)
+        res_all = client.get(ws_url, {"pql": "reviewer = currentUser()"}, HTTP_X_API_KEY=tok)
+        assert res_all.status_code == status.HTTP_200_OK
+        assert {str(item["id"]) for item in res_all.data["results"]} == {str(t_open_rev.id), str(t_done_rev.id)}
+
+        # 3. Workspace-wide PQL: lead = currentUser() across proj_b
+        res_lead = client.get(ws_url, {"pql": "lead = currentUser()"}, HTTP_X_API_KEY=tok)
+        assert res_lead.status_code == status.HTTP_200_OK
+        assert [str(item["id"]) for item in res_lead.data["results"]] == [str(t_lead_b.id)]
+
+        # 4. Project-scoped PQL works on /projects/<id>/work-items/
+        proj_url = f"/api/v1/workspaces/{ws.slug}/projects/{proj_a.id}/work-items/"
+        res_proj = client.get(proj_url, {"pql": "reviewer = currentUser() AND stateGroup IN openStates()"}, HTTP_X_API_KEY=tok)
+        assert res_proj.status_code == status.HTTP_200_OK
+        assert [str(item["id"]) for item in res_proj.data["results"]] == [str(t_open_rev.id)]
+
+        # 5. Invalid PQL returns 400 with clean message
+        res_bad = client.get(ws_url, {"pql": "nonexistentField = 123"}, HTTP_X_API_KEY=tok)
+        assert res_bad.status_code == status.HTTP_400_BAD_REQUEST
+        assert "pql" in res_bad.data

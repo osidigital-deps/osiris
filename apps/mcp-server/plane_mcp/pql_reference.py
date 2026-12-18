@@ -10,8 +10,10 @@
 _FIELD_HINT_TEMPLATE = (
     "Optional Plane Query Language (PQL) filter. Examples: "
     '`priority = "urgent" AND assignee = currentUser()`, '
-    "`stateGroup IN openStates() AND isOverdue()`. "
-    "UUID fields (project, assignee, state, label, cycle, module, type, milestone, createdBy) "
+    "`reviewer = currentUser() AND stateGroup IN openStates()`, "
+    "`lead = currentUser() AND isOverdue()`. "
+    "User fields (assignee, reviewer, lead, createdBy) accept `currentUser()`, a member UUID, name, or email. "
+    "UUID fields (project, state, label, cycle, module, type, milestone) "
     "need UUIDs — resolve a name to its UUID first if you only have a name or short "
     "identifier (e.g. `LSS` → {projects} and match `identifier` to get `id`). "
     "Call `get_pql_reference` for full PQL syntax before composing complex queries."
@@ -38,8 +40,11 @@ FIELDS
   startDate         date field
   createdAt         datetime field
   updatedAt         datetime field
-  assignee          UUID  — use currentUser() for current user, or a member UUID
-  state             UUID  — a state UUID
+  assignee          UUID / name / email - use currentUser() for current user, or a member UUID/name
+  reviewer          UUID / name / email - person reviewing the work item (use currentUser() or UUID/name)
+  lead              UUID / name / email - person leading/accountable for the work item (use currentUser() or UUID/name)
+  heldFor           work item key (e.g. "DEPRE-532") or UUID - item this ticket is held waiting on
+  state             UUID  - a state UUID
   label             UUID  — a label UUID
   cycle             UUID  — a cycle UUID, or activeCycle() / completedCycles() / upcomingCycles()
   module            UUID  — a module UUID
@@ -102,6 +107,8 @@ LIMITS
   IN(...) and BETWEEN...AND... each count as 1.
 
 EXAMPLES
+  reviewer = currentUser() AND stateGroup IN openStates()
+  lead = currentUser() AND stateGroup IN openStates()
   priority = "high" AND assignee = currentUser()
   isOverdue()
   stateGroup IN openStates() AND updatedAt < daysAgo(30)
@@ -146,7 +153,10 @@ _FULL_REFERENCE_TEMPLATE = """\
 | startDate        | date     | "YYYY-MM-DD" or date function                                      |
 | createdAt        | datetime | "YYYY-MM-DD" or date function                                      |
 | updatedAt        | datetime | "YYYY-MM-DD" or date function                                      |
-| assignee         | UUID     | user UUID or currentUser()                                         |
+| assignee         | UUID/str | user UUID, name, email, or currentUser()                           |
+| reviewer         | UUID/str | reviewer UUID, name, email, or currentUser()                       |
+| lead             | UUID/str | lead UUID, name, email, or currentUser()                           |
+| heldFor          | string   | work item key (e.g. "DEPRE-532") or UUID this ticket is waiting on |
 | state            | UUID     | state UUID                                                         |
 | label            | UUID     | label UUID                                                         |
 | cycle            | UUID     | cycle UUID or activeCycle() / completedCycles() / upcomingCycles() |

@@ -79,6 +79,7 @@ from plane.db.models import (
     Workspace,
 )
 from plane.settings.storage import S3Storage
+from plane.utils.oql import OqlError, compile_oql
 from plane.utils.path_validator import sanitize_filename
 from plane.utils.order_queryset import (
     ACTIVITY_ORDER_BY_ALLOWLIST,
@@ -253,6 +254,96 @@ class WorkspaceIssueAPIEndpoint(BaseAPIView):
             )
 
 
+def _normalize_pql_to_oql(raw_query: str) -> str:
+    """Translate Plane PQL convenience macros into Osiris OQL syntax."""
+    q = (raw_query or "").strip()
+    if not q:
+        return ""
+    # State group & cycle macros
+    q = re.sub(r"\bopenStates\s*\(\s*\)", '("backlog", "unstarted", "started")', q, flags=re.I)
+    q = re.sub(r"\bclosedStates\s*\(\s*\)", '("completed", "cancelled")', q, flags=re.I)
+    q = re.sub(r"\bactiveStates\s*\(\s*\)", '("unstarted", "started")', q, flags=re.I)
+    q = re.sub(r"\bactiveCycle\s*\(\s*\)", "openSprints()", q, flags=re.I)
+    q = re.sub(r"\bupcomingCycles\s*\(\s*\)", "futureSprints()", q, flags=re.I)
+    q = re.sub(r"\bcompletedCycles\s*\(\s*\)", "closedSprints()", q, flags=re.I)
+    # Standalone predicate functions
+    q = re.sub(
+        r"\bisOverdue\s*\(\s*\)",
+        '(dueDate < today() AND stateGroup IN ("backlog", "unstarted", "started"))',
+        q,
+        flags=re.I,
+    )
+    q = re.sub(r"\bhasNoAssignee\s*\(\s*\)", "assignee IS EMPTY", q, flags=re.I)
+    q = re.sub(r"\bhasNoLabel\s*\(\s*\)", "label IS EMPTY", q, flags=re.I)
+    q = re.sub(r"\bisTopLevel\s*\(\s*\)", "parent IS EMPTY", q, flags=re.I)
+    q = re.sub(r"\bisSubWorkItem\s*\(\s*\)", "parent IS NOT EMPTY", q, flags=re.I)
+    # Relative date helpers
+    q = re.sub(r"\bdaysAgo\s*\(\s*(\d+)\s*\)", r'"-\1d"', q, flags=re.I)
+    q = re.sub(r"\bdaysFromNow\s*\(\s*(\d+)\s*\)", r'"+\1d"', q, flags=re.I)
+    q = re.sub(r"\bweeksAgo\s*\(\s*(\d+)\s*\)", r'"-\1w"', q, flags=re.I)
+    q = re.sub(r"\bweeksFromNow\s*\(\s*(\d+)\s*\)", r'"+\1w"', q, flags=re.I)
+    q = re.sub(r"\bmonthsAgo\s*\(\s*(\d+)\s*\)", r'"-\1m"', q, flags=re.I)
+    q = re.sub(r"\bmonthsFromNow\s*\(\s*(\d+)\s*\)", r'"+\1m"', q, flags=re.I)
+    return q
+
+
+def _apply_work_item_pql_and_filters(request, queryset, *, workspace_id, project_id):
+    """Apply PQL/OQL plus optional direct reviewer/lead/assignee/state_group/priority query params."""
+    raw_pql = (request.GET.get("pql") or request.GET.get("oql") or "").strip()
+    if raw_pql:
+        normalized = _normalize_pql_to_oql(raw_pql)
+        try:
+            compiled = compile_oql(
+                normalized,
+                workspace_id=workspace_id,
+                project_id=project_id,
+                user=request.user,
+            )
+        except OqlError as err:
+            return None, Response(
+                {"pql": err.message, "code": "invalid_pql"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if compiled.has_filter:
+            queryset = queryset.filter(compiled.q)
+
+    # Direct shortcut filters (e.g. ?reviewer=me&state_group=started)
+    reviewer_param = (request.GET.get("reviewer") or "").strip()
+    if reviewer_param:
+        if reviewer_param.lower() in ("me", "currentuser", "currentuser()"):
+            queryset = queryset.filter(reviewer_id=request.user.id)
+        else:
+            queryset = queryset.filter(reviewer_id=reviewer_param)
+
+    lead_param = (request.GET.get("lead") or "").strip()
+    if lead_param:
+        if lead_param.lower() in ("me", "currentuser", "currentuser()"):
+            queryset = queryset.filter(lead_id=request.user.id)
+        else:
+            queryset = queryset.filter(lead_id=lead_param)
+
+    assignee_param = (request.GET.get("assignee") or "").strip()
+    if assignee_param:
+        if assignee_param.lower() in ("me", "currentuser", "currentuser()"):
+            queryset = queryset.filter(assignees__id=request.user.id)
+        else:
+            queryset = queryset.filter(assignees__id=assignee_param)
+
+    state_group_param = (request.GET.get("state_group") or "").strip()
+    if state_group_param:
+        groups = [g.strip().lower() for g in state_group_param.split(",") if g.strip()]
+        if groups:
+            queryset = queryset.filter(state__group__in=groups)
+
+    priority_param = (request.GET.get("priority") or "").strip()
+    if priority_param:
+        priorities = [p.strip().lower() for p in priority_param.split(",") if p.strip()]
+        if priorities:
+            queryset = queryset.filter(priority__in=priorities)
+
+    return queryset, None
+
+
 class IssueListCreateAPIEndpoint(BaseAPIView):
     """
     This viewset provides `list` and `create` on issue level
@@ -314,19 +405,20 @@ class IssueListCreateAPIEndpoint(BaseAPIView):
         Supports filtering, ordering, and field selection through query parameters.
         """
 
-        unsupported_filters = [param for param in ("pql", "filters") if request.GET.get(param)]
-        if unsupported_filters:
+        if request.GET.get("filters"):
             return Response(
                 {
-                    "pql": (
-                        "PQL and structured filters are not supported on this Plane edition. "
-                        "Remove the pql/filters parameter and filter results client-side, or use "
-                        "a Plane edition that supports work item query filtering."
+                    "filters": (
+                        "Structured JSON `filters` are not supported on this endpoint; "
+                        "pass a `pql` query string instead (e.g. `reviewer = currentUser() AND stateGroup IN openStates()`)."
                     ),
-                    "unsupported_parameters": unsupported_filters,
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        workspace = Workspace.objects.filter(slug=slug).first()
+        if not workspace:
+            return Response({"error": "Workspace not found"}, status=status.HTTP_404_NOT_FOUND)
 
         external_id = request.GET.get("external_id")
         external_source = request.GET.get("external_source")
@@ -381,6 +473,21 @@ class IssueListCreateAPIEndpoint(BaseAPIView):
         )
 
         total_issue_queryset = Issue.issue_objects.filter(project_id=project_id, workspace__slug=slug)
+
+        issue_queryset, filter_err = _apply_work_item_pql_and_filters(
+            request,
+            issue_queryset,
+            workspace_id=workspace.id,
+            project_id=project_id,
+        )
+        if filter_err is not None:
+            return filter_err
+        total_issue_queryset, _ = _apply_work_item_pql_and_filters(
+            request,
+            total_issue_queryset,
+            workspace_id=workspace.id,
+            project_id=project_id,
+        )
 
         # Priority Ordering
         if order_by_param == "priority" or order_by_param == "-priority":
@@ -2586,4 +2693,99 @@ class IssueRelationListCreateAPIEndpoint(BaseAPIView):
         return Response(
             serializer_class(refetched_relations, many=True).data,
             status=status.HTTP_201_CREATED,
+        )
+
+
+class WorkspaceWorkItemListAPIEndpoint(BaseAPIView):
+    """Workspace-wide work item list with PQL/OQL filtering and strict per-project RBAC.
+
+    Powers Plane MCP `workitem(action="list", pql=...)` across all projects the
+    authenticated user can view (for example `reviewer = currentUser() AND stateGroup IN openStates()`).
+    """
+
+    model = Issue
+    serializer_class = IssueSerializer
+    use_read_replica = True
+
+    def get(self, request, slug):
+        workspace = Workspace.objects.filter(slug=slug).first()
+        if not workspace:
+            return Response({"error": "Workspace not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        if request.GET.get("filters"):
+            return Response(
+                {
+                    "filters": (
+                        "Structured JSON `filters` are not supported on this endpoint; "
+                        "pass a `pql` query string instead (e.g. `reviewer = currentUser() AND stateGroup IN openStates()`)."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        rows = ProjectMember.objects.filter(
+            workspace=workspace,
+            member=request.user,
+            is_active=True,
+            project__archived_at__isnull=True,
+        ).values_list("project_id", "role", "project__guest_view_all_features")
+
+        full_ids = []
+        own_only_ids = []
+        for pid, role, guest_view_all in rows:
+            if role > ROLE.GUEST.value or guest_view_all:
+                full_ids.append(pid)
+            else:
+                own_only_ids.append(pid)
+
+        accessible_ids = full_ids + own_only_ids
+        if not accessible_ids:
+            empty_qs = Issue.issue_objects.none()
+            return self.paginate(
+                request=request,
+                queryset=empty_qs,
+                total_count_queryset=empty_qs,
+                on_results=lambda issues: [],
+            )
+
+        perm_q = Q(project_id__in=full_ids) if full_ids else Q(pk__in=[])
+        if own_only_ids:
+            perm_q |= Q(project_id__in=own_only_ids, created_by=request.user)
+
+        base_qs = (
+            Issue.issue_objects.filter(workspace=workspace)
+            .filter(perm_q)
+            .select_related("project", "workspace", "state", "parent")
+            .prefetch_related("assignees", "labels")
+            .distinct()
+        )
+        total_qs = Issue.issue_objects.filter(workspace=workspace).filter(perm_q)
+
+        filtered_qs, filter_err = _apply_work_item_pql_and_filters(
+            request,
+            base_qs,
+            workspace_id=workspace.id,
+            project_id=accessible_ids,
+        )
+        if filter_err is not None:
+            return filter_err
+        total_qs, _ = _apply_work_item_pql_and_filters(
+            request,
+            total_qs,
+            workspace_id=workspace.id,
+            project_id=accessible_ids,
+        )
+
+        order_by_param = sanitize_order_by(
+            request.GET.get("order_by", "-created_at"),
+            ISSUE_ORDER_BY_ALLOWLIST,
+            default="-created_at",
+        )
+        filtered_qs = filtered_qs.order_by(order_by_param)
+
+        return self.paginate(
+            request=request,
+            queryset=filtered_qs,
+            total_count_queryset=total_qs,
+            on_results=lambda issues: IssueSerializer(issues, many=True, fields=self.fields, expand=self.expand).data,
         )
