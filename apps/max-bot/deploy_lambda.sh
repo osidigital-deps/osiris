@@ -94,7 +94,7 @@ POLICY_DOC=$(cat <<EOF
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["dynamodb:PutItem", "dynamodb:Query", "dynamodb:GetItem"],
+      "Action": ["dynamodb:PutItem", "dynamodb:Query", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:UpdateItem"],
       "Resource": "arn:aws:dynamodb:${REGION}:${ACCOUNT_ID}:table/${TABLE_NAME}"
     },
     {
@@ -123,6 +123,8 @@ vars_map = {
     "CONTEXT_TABLE_NAME": os.environ.get("MAX_CONTEXT_TABLE", "osiris-max-chat-context"),
     "MAX_CLAUDE_MODEL": os.environ.get("MAX_CLAUDE_MODEL", "claude-sonnet-5-5"),
     "MAX_CLAUDE_EFFORT": os.environ.get("MAX_CLAUDE_EFFORT", "medium"),
+    "MAX_DIGEST_TIMEZONE": os.environ.get("MAX_DIGEST_TIMEZONE", "Asia/Kolkata"),
+    "MAX_DIGEST_OWNER_EMAIL": os.environ.get("MAX_DIGEST_OWNER_EMAIL", "sdoddi@osius.com"),
     "MAX_BOT_EMAIL_DOMAIN_ALIASES": os.environ.get("MAX_BOT_EMAIL_DOMAIN_ALIASES", "osius.com=osidigital.com"),
 }
 if os.environ.get("MAX_BOT_EMAIL_MAP"):
@@ -156,7 +158,7 @@ else
   aws lambda wait function-active-v2 --region "$REGION" --function-name "$FUNC_NAME"
 fi
 
-echo "[6/6] Ensuring HTTPS Lambda Function URL exists..."
+echo "[6/7] Ensuring HTTPS Lambda Function URL exists..."
 FUNC_URL=$(aws lambda get-function-url-config --region "$REGION" --function-name "$FUNC_NAME" --query 'FunctionUrl' --output text 2>/dev/null || true)
 if [[ -z "$FUNC_URL" || "$FUNC_URL" == "None" ]]; then
   FUNC_URL=$(aws lambda create-function-url-config --region "$REGION" --function-name "$FUNC_NAME" --auth-type NONE --query 'FunctionUrl' --output text)
@@ -168,6 +170,30 @@ if [[ -z "$FUNC_URL" || "$FUNC_URL" == "None" ]]; then
     --principal "*" \
     --function-url-auth-type NONE >/dev/null 2>&1 || true
 fi
+
+echo "[7/7] Configuring EventBridge daily digest schedules (9:00 AM IST & 4:00 PM IST)..."
+FUNC_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNC_NAME}"
+for RULE_DEF in "osiris-max-digest-9am-ist|cron(30 3 * * ? *)|morning" "osiris-max-digest-4pm-ist|cron(30 10 * * ? *)|afternoon"; do
+  IFS='|' read -r RULE_NAME CRON_EXPR SLOT_NAME <<< "$RULE_DEF"
+  RULE_ARN=$(aws events put-rule \
+    --region "$REGION" \
+    --name "$RULE_NAME" \
+    --schedule-expression "$CRON_EXPR" \
+    --state ENABLED \
+    --description "Max Osiris Teams deadline digest (${SLOT_NAME} IST)" \
+    --query 'RuleArn' --output text)
+  aws lambda add-permission \
+    --region "$REGION" \
+    --function-name "$FUNC_NAME" \
+    --statement-id "AllowEventBridge-${RULE_NAME}" \
+    --action "lambda:InvokeFunction" \
+    --principal "events.amazonaws.com" \
+    --source-arn "$RULE_ARN" >/dev/null 2>&1 || true
+  aws events put-targets \
+    --region "$REGION" \
+    --rule "$RULE_NAME" \
+    --targets "[{\"Id\":\"max-digest-${SLOT_NAME}\",\"Arn\":\"${FUNC_ARN}\",\"Input\":\"{\\\"_max_digest_slot\\\":\\\"${SLOT_NAME}\\\"}\"}]" >/dev/null
+done
 
 if [[ "$SYNC_PSR" == "1" ]]; then
   echo "[PSR] Syncing MAX_BOT_SERVICE_TOKEN to PSR EC2 /opt/plane/.env and recreating api..."

@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir -r ${LAMBDA_TASK_ROOT}/requirements.txt
 COPY apps/max-bot/teams_auth.py ${LAMBDA_TASK_ROOT}/
 COPY apps/max-bot/context_store.py ${LAMBDA_TASK_ROOT}/
 COPY apps/max-bot/mcp_agent.py ${LAMBDA_TASK_ROOT}/
+COPY apps/max-bot/daily_digest.py ${LAMBDA_TASK_ROOT}/
 COPY apps/max-bot/lambda_handler.py ${LAMBDA_TASK_ROOT}/
 
 CMD ["lambda_handler.handler"]

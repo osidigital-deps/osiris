@@ -150,3 +150,93 @@ def test_teams_passive_group_chat_buffering_and_mention_context(monkeypatch):
     assert captured["user_message"] == "create a ticket for this"
     assert any("Snowflake CDC connector" in m["text"] for m in captured["chat_history"])
     assert sent_replies == ["Created DEPRE-541 assigned to Shivudu!"]
+
+
+def test_daily_digest_enable_disable_and_scheduled_event(monkeypatch):
+    import datetime as dt
+    import daily_digest
+
+    context_store._MEM_SUBS.clear()
+    monkeypatch.setenv("TEAMS_BOT_APP_ID", "ea6f6e20-c3b2-44c7-babc-7a58549d36c2")
+    monkeypatch.setenv("TEAMS_BOT_APP_PASSWORD", "bot-pass")
+    monkeypatch.setenv("TEAMS_BOT_TENANT_ID", "4d6dcb98-9bc7-417d-a5bc-6e16ec2eded8")
+    monkeypatch.setenv("MAX_SYNC_TEAMS", "1")
+    monkeypatch.setattr(lambda_handler, "verify_bot_framework_jwt", lambda **kwargs: {"aud": "ea6f6e20"})
+    monkeypatch.setattr(lambda_handler, "send_typing_indicator", lambda *a, **k: None)
+    monkeypatch.setattr(lambda_handler, "get_teams_member_email", lambda *a, **k: "sdoddi@osius.com")
+
+    replies = []
+    monkeypatch.setattr(lambda_handler, "send_teams_reply", lambda act, text, *a: replies.append(text))
+
+    conv_id = "19:deps-int-india@thread.v2"
+    enable_msg = {
+        "type": "message",
+        "id": "m-en",
+        "serviceUrl": "https://smba.trafficmanager.net/in/",
+        "conversation": {"id": conv_id, "conversationType": "groupChat", "name": "DEPS-INT India"},
+        "from": {"id": "u1", "name": "Srikanth"},
+        "recipient": {"id": "28:ea6f6e20", "name": "Max"},
+        "entities": [{"type": "mention", "text": "<at>Max</at>", "mentioned": {"id": "28:ea6f6e20", "name": "Max"}}],
+        "text": "<at>Max</at> enable daily digest for DEPRE, DE27",
+    }
+    res = lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=enable_msg))
+    assert res["statusCode"] == 200
+    assert any("9:00 AM IST" in r and "4:00 PM IST" in r for r in replies)
+    subs = context_store.list_digest_subscriptions()
+    assert len(subs) == 1
+    assert subs[0]["project_identifiers"] == ["DEPRE", "DE27"]
+
+    # Simulate 9:00 AM IST EventBridge scheduled trigger
+    proactive_posts = []
+    monkeypatch.setattr(
+        daily_digest,
+        "fetch_due_work_items",
+        lambda **kwargs: {
+            "today": dt.date(2026, 12, 18),
+            "tomorrow": dt.date(2026, 12, 19),
+            "overdue": [
+                {
+                    "key": "DEPRE-295",
+                    "name": "Keystone Discovery",
+                    "priority": "medium",
+                    "owner": "Srikanth Doddi",
+                    "due_date": dt.date(2026, 12, 16),
+                    "days_overdue": 2,
+                    "url": "https://d3go7t1io89c7p.cloudfront.net/de-presales/browse/DEPRE-295/",
+                }
+            ],
+            "due_today": [
+                {
+                    "key": "DEPRE-532",
+                    "name": "Ship Max Bot",
+                    "priority": "high",
+                    "owner": "Srikanth Doddi",
+                    "due_date": dt.date(2026, 12, 18),
+                    "days_overdue": 0,
+                    "url": "https://d3go7t1io89c7p.cloudfront.net/de-presales/browse/DEPRE-532/",
+                }
+            ],
+            "due_tomorrow": [],
+            "workspace_slug": "de-presales",
+            "base_url": "https://d3go7t1io89c7p.cloudfront.net",
+        },
+    )
+    monkeypatch.setattr(
+        daily_digest,
+        "send_teams_activity",
+        lambda **kwargs: proactive_posts.append(kwargs["payload"]["text"]),
+    )
+
+    ev_res = lambda_handler.handler({"_max_digest_slot": "morning"})
+    assert ev_res["subscriptions_processed"] == 1
+    assert ev_res["results"][0]["posted"] is True
+    assert len(proactive_posts) == 1
+    assert "9:00 AM Deadline Check-in" in proactive_posts[0]
+    assert "DEPRE-532" in proactive_posts[0]
+    assert "DEPRE-295" in proactive_posts[0]
+    assert "2d overdue" in proactive_posts[0]
+
+    # Disable daily digest
+    disable_msg = {**enable_msg, "id": "m-dis", "text": "<at>Max</at> disable daily digest"}
+    lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=disable_msg))
+    assert context_store.list_digest_subscriptions() == []

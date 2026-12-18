@@ -1,0 +1,348 @@
+"""Proactive daily deadline digest (Overdue, Due Today, Due Tomorrow) for Microsoft Teams group chats.
+
+Triggered by AWS EventBridge at 9:00 AM IST and 4:00 PM IST every day (or on demand
+via `@Max digest now` / `POST /digest/run`). Queries Osiris `/api/v1/workspaces/<slug>/work-items/`
+using server-side PQL with zero LLM token cost and posts a clean, clickable Teams summary.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from context_store import list_digest_subscriptions
+from mcp_agent import resolve_plane_api_credential
+from teams_auth import send_teams_activity
+
+logger = logging.getLogger("max_bot.daily_digest")
+
+PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3, "none": 4, "": 5}
+PRIORITY_BADGE = {
+    "urgent": "URGENT",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "none": "None",
+}
+
+
+def _digest_today() -> dt.date:
+    tz_name = (os.environ.get("MAX_DIGEST_TIMEZONE") or "Asia/Kolkata").strip()
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo("Asia/Kolkata")
+    return dt.datetime.now(tz).date()
+
+
+def _plane_get_paginated(
+    base_url: str,
+    path: str,
+    api_key: str,
+    params: dict[str, Any] | None = None,
+    max_pages: int = 8,
+) -> list[dict[str, Any]]:
+    headers = {"X-Api-Key": api_key, "Accept": "application/json"}
+    results: list[dict[str, Any]] = []
+    cursor = ""
+    base_params = dict(params or {})
+
+    for _ in range(max_pages):
+        req_params = dict(base_params)
+        if cursor:
+            req_params["cursor"] = cursor
+        resp = httpx.get(
+            f"{base_url.rstrip('/')}{path}",
+            headers=headers,
+            params=req_params,
+            timeout=25.0,
+            follow_redirects=True,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, list):
+            results.extend(data)
+            break
+        page_items = data.get("results") or []
+        results.extend(page_items)
+        if not data.get("next_page_results") or not data.get("next_cursor"):
+            break
+        cursor = str(data["next_cursor"])
+    return results
+
+
+def fetch_due_work_items(
+    *,
+    owner_email: str,
+    workspace_slug: str = "",
+    project_identifiers: list[str] | None = None,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Query Osiris for all open tickets overdue, due today, or due tomorrow."""
+    base_url = (os.environ.get("PLANE_BASE_URL") or "https://d3go7t1io89c7p.cloudfront.net").strip()
+    slug = (workspace_slug or os.environ.get("PLANE_WORKSPACE_SLUG") or "de-presales").strip()
+    api_key = resolve_plane_api_credential(owner_email)
+
+    ref_today = today or _digest_today()
+    ref_tomorrow = ref_today + dt.timedelta(days=1)
+
+    # Fetch projects & workspace members to map UUIDs -> human names & identifiers
+    projects = _plane_get_paginated(base_url, f"/api/v1/workspaces/{slug}/projects/", api_key, {"per_page": 100})
+    proj_by_id = {str(p.get("id")): p for p in projects if isinstance(p, dict)}
+
+    members = _plane_get_paginated(base_url, f"/api/v1/workspaces/{slug}/members/", api_key, {"per_page": 100})
+    member_name_by_id: dict[str, str] = {}
+    for m in members:
+        if not isinstance(m, dict):
+            continue
+        uid = str(m.get("id") or "")
+        first = str(m.get("first_name") or "").strip()
+        last = str(m.get("last_name") or "").strip()
+        display = str(m.get("display_name") or "").strip()
+        email = str(m.get("email") or "").strip()
+        full = f"{first} {last}".strip() or display or email.split("@")[0]
+        if uid:
+            member_name_by_id[uid] = full
+
+    # Single workspace-wide server-side PQL query: all open work items due on or before tomorrow
+    pql = f'stateGroup IN openStates() AND dueDate <= "{ref_tomorrow.isoformat()}"'
+    items = _plane_get_paginated(
+        base_url,
+        f"/api/v1/workspaces/{slug}/work-items/",
+        api_key,
+        {"pql": pql, "per_page": 100, "order_by": "target_date"},
+    )
+
+    allowed_idents = {p.strip().upper() for p in (project_identifiers or []) if p and p.strip()}
+
+    overdue: list[dict[str, Any]] = []
+    due_today: list[dict[str, Any]] = []
+    due_tomorrow: list[dict[str, Any]] = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_due = str(item.get("target_date") or "").strip()[:10]
+        if not raw_due:
+            continue
+        try:
+            due_date = dt.date.fromisoformat(raw_due)
+        except ValueError:
+            continue
+
+        proj = proj_by_id.get(str(item.get("project") or ""), {})
+        ident = str(proj.get("identifier") or "ITEM").upper()
+        if allowed_idents and ident not in allowed_idents:
+            continue
+
+        seq = item.get("sequence_id")
+        key = f"{ident}-{seq}" if seq is not None else str(item.get("id") or "")[:8]
+        url = f"{base_url.rstrip('/')}/{slug}/browse/{key}/" if seq is not None else f"{base_url.rstrip('/')}/{slug}/"
+
+        assignee_ids = item.get("assignees") or []
+        owners = [member_name_by_id.get(str(uid), "") for uid in assignee_ids if member_name_by_id.get(str(uid))]
+        if not owners and item.get("lead"):
+            lead_name = member_name_by_id.get(str(item["lead"]), "")
+            if lead_name:
+                owners.append(f"{lead_name} (Lead)")
+        owner_label = ", ".join(owners) if owners else "Unassigned"
+
+        priority = str(item.get("priority") or "none").lower()
+        entry = {
+            "key": key,
+            "name": str(item.get("name") or "Untitled").strip(),
+            "project_name": str(proj.get("name") or ident),
+            "project_identifier": ident,
+            "priority": priority,
+            "priority_rank": PRIORITY_RANK.get(priority, 5),
+            "owner": owner_label,
+            "due_date": due_date,
+            "days_overdue": max(0, (ref_today - due_date).days),
+            "url": url,
+        }
+
+        if due_date < ref_today:
+            overdue.append(entry)
+        elif due_date == ref_today:
+            due_today.append(entry)
+        elif due_date == ref_tomorrow:
+            due_tomorrow.append(entry)
+
+    overdue.sort(key=lambda x: (x["priority_rank"], -x["days_overdue"], x["key"]))
+    due_today.sort(key=lambda x: (x["priority_rank"], x["key"]))
+    due_tomorrow.sort(key=lambda x: (x["priority_rank"], x["key"]))
+
+    return {
+        "today": ref_today,
+        "tomorrow": ref_tomorrow,
+        "overdue": overdue,
+        "due_today": due_today,
+        "due_tomorrow": due_tomorrow,
+        "workspace_slug": slug,
+        "base_url": base_url,
+    }
+
+
+def format_digest_markdown(digest: dict[str, Any], slot: str = "morning", max_per_section: int = 15) -> str:
+    """Render a crisp, executive-ready Microsoft Teams Markdown digest (zero em dashes)."""
+    today: dt.date = digest["today"]
+    tomorrow: dt.date = digest["tomorrow"]
+    overdue = digest["overdue"]
+    due_today = digest["due_today"]
+    due_tomorrow = digest["due_tomorrow"]
+
+    if slot == "morning":
+        header = f"Good morning team! **Osiris 9:00 AM Deadline Check-in ({today.strftime('%a, %b %d')})**"
+    elif slot == "afternoon":
+        header = f"Afternoon check-in! **Osiris 4:00 PM Deadline Update ({today.strftime('%a, %b %d')})**"
+    else:
+        header = f"**Osiris Deadline Digest ({today.strftime('%a, %b %d')})**"
+
+    total = len(overdue) + len(due_today) + len(due_tomorrow)
+    if total == 0:
+        return (
+            f"{header}\n\n"
+            "All clear! No open tickets are overdue, due today, or due tomorrow."
+        )
+
+    lines = [
+        header,
+        f"**Summary:** {len(overdue)} overdue | {len(due_today)} due today | {len(due_tomorrow)} due tomorrow",
+        "",
+    ]
+
+    def _append_section(title: str, rows: list[dict[str, Any]], show_overdue: bool = False) -> None:
+        if not rows:
+            return
+        lines.append(f"**{title} ({len(rows)})**")
+        for item in rows[:max_per_section]:
+            prio = PRIORITY_BADGE.get(item["priority"], item["priority"].title())
+            extra = (
+                f" ({item['days_overdue']}d overdue, due {item['due_date'].strftime('%b %d')})"
+                if show_overdue
+                else f" (due {item['due_date'].strftime('%b %d')})"
+            )
+            lines.append(
+                f"- [**{item['key']}**]({item['url']}): {item['name']} | "
+                f"**{prio}** | Owner: {item['owner']}{extra}"
+            )
+        if len(rows) > max_per_section:
+            lines.append(f"- *...and {len(rows) - max_per_section} more in Osiris*")
+        lines.append("")
+
+    _append_section("Due Today", due_today)
+    _append_section(f"Due Tomorrow ({tomorrow.strftime('%a, %b %d')})", due_tomorrow)
+    _append_section("Overdue", overdue, show_overdue=True)
+
+    lines.append(
+        "Reply with `@Max update <TICKET-ID> ...` or `@Max create a ticket for this` to take action right here."
+    )
+    return "\n".join(lines).strip()
+
+
+def post_proactive_digest_to_subscription(
+    sub: dict[str, Any],
+    *,
+    slot: str = "morning",
+    dry_run: bool = False,
+    skip_if_empty: bool = True,
+) -> dict[str, Any]:
+    """Build and proactively post the deadline digest into one subscribed Teams group chat."""
+    app_id = (os.environ.get("TEAMS_BOT_APP_ID") or "").strip()
+    app_password = (os.environ.get("TEAMS_BOT_APP_PASSWORD") or "").strip()
+    tenant_id = str(sub.get("tenant_id") or os.environ.get("TEAMS_BOT_TENANT_ID") or "").strip()
+    owner_email = str(
+        sub.get("owner_email") or os.environ.get("MAX_DIGEST_OWNER_EMAIL") or "sdoddi@osius.com"
+    ).strip()
+    conv_id = str(sub.get("target_conversation_id") or sub.get("ts_id") or "").strip()
+    service_url = str(sub.get("service_url") or "https://smba.trafficmanager.net/in/").strip()
+
+    digest = fetch_due_work_items(
+        owner_email=owner_email,
+        project_identifiers=sub.get("project_identifiers") or None,
+    )
+    total = len(digest["overdue"]) + len(digest["due_today"]) + len(digest["due_tomorrow"])
+    markdown = format_digest_markdown(digest, slot=slot)
+
+    if skip_if_empty and total == 0 and not dry_run:
+        return {
+            "conversation_id": conv_id,
+            "posted": False,
+            "reason": "no_due_items",
+            "counts": {"overdue": 0, "due_today": 0, "due_tomorrow": 0},
+        }
+
+    if not dry_run:
+        payload = {
+            "type": "message",
+            "textFormat": "markdown",
+            "text": markdown,
+            "from": {
+                "id": str(sub.get("bot_id") or f"28:{app_id}"),
+                "name": str(sub.get("bot_name") or "Max"),
+            },
+            "conversation": {"id": conv_id},
+        }
+        send_teams_activity(
+            service_url=service_url,
+            conversation_id=conv_id,
+            payload=payload,
+            app_id=app_id,
+            app_password=app_password,
+            tenant_id=tenant_id,
+        )
+
+    return {
+        "conversation_id": conv_id,
+        "conversation_name": sub.get("conversation_name") or "",
+        "posted": not dry_run,
+        "counts": {
+            "overdue": len(digest["overdue"]),
+            "due_today": len(digest["due_today"]),
+            "due_tomorrow": len(digest["due_tomorrow"]),
+        },
+        "preview": markdown if dry_run else markdown[:300],
+    }
+
+
+def run_scheduled_digests(
+    *,
+    slot: str = "morning",
+    dry_run: bool = False,
+    target_conversation_id: str = "",
+) -> dict[str, Any]:
+    """Run proactive digests across all enabled subscriptions (or one specific conversation_id)."""
+    subs = list_digest_subscriptions()
+    if target_conversation_id:
+        subs = [
+            s
+            for s in subs
+            if str(s.get("target_conversation_id") or s.get("ts_id") or "") == target_conversation_id
+        ]
+
+    outcomes: list[dict[str, Any]] = []
+    for sub in subs:
+        try:
+            outcomes.append(
+                post_proactive_digest_to_subscription(
+                    sub,
+                    slot=slot,
+                    dry_run=dry_run,
+                    skip_if_empty=(slot != "manual"),
+                )
+            )
+        except Exception as exc:
+            logger.exception("Failed posting digest to %s", sub.get("ts_id"))
+            outcomes.append(
+                {
+                    "conversation_id": str(sub.get("ts_id") or ""),
+                    "posted": False,
+                    "error": str(exc),
+                }
+            )
+    return {"slot": slot, "subscriptions_processed": len(subs), "results": outcomes}

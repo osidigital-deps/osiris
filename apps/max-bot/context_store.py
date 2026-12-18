@@ -16,7 +16,9 @@ from typing import Any
 logger = logging.getLogger("max_bot.context_store")
 
 _MEM_STORE: dict[str, deque[dict[str, str]]] = defaultdict(lambda: deque(maxlen=40))
+_MEM_SUBS: dict[str, dict[str, Any]] = {}
 _DDB_TABLE = None
+SUBSCRIPTIONS_PK = "__DIGEST_SUBSCRIPTIONS__"
 
 
 def _get_ddb_table():
@@ -129,3 +131,74 @@ def merge_chat_context(
             combined.append({"sender": "Quoted message", "text": quoted_text.strip()})
 
     return combined[-limit:]
+
+
+def save_digest_subscription(
+    *,
+    conversation_id: str,
+    service_url: str,
+    tenant_id: str,
+    bot_id: str,
+    bot_name: str = "Max",
+    conversation_name: str = "",
+    owner_email: str = "",
+    project_identifiers: list[str] | None = None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Persist a Teams chat/channel proactive daily-digest subscription (no TTL)."""
+    conv = (conversation_id or "").strip()
+    if not conv:
+        raise ValueError("conversation_id is required")
+    record: dict[str, Any] = {
+        "conversation_id": SUBSCRIPTIONS_PK,
+        "ts_id": conv,
+        "target_conversation_id": conv,
+        "service_url": (service_url or "").strip(),
+        "tenant_id": (tenant_id or "").strip(),
+        "bot_id": (bot_id or "").strip(),
+        "bot_name": (bot_name or "Max").strip(),
+        "conversation_name": (conversation_name or "").strip(),
+        "owner_email": (owner_email or "").strip().lower(),
+        "project_identifiers": [p.strip().upper() for p in (project_identifiers or []) if p and p.strip()],
+        "enabled": bool(enabled),
+        "updated_at": int(time.time()),
+    }
+    _MEM_SUBS[conv] = record
+
+    table = _get_ddb_table()
+    if table is not None:
+        try:
+            table.put_item(Item=record)
+        except Exception as exc:
+            logger.warning("DynamoDB save_digest_subscription failed: %s", exc)
+    return record
+
+
+def disable_digest_subscription(conversation_id: str) -> None:
+    """Disable scheduled digests for a Teams conversation."""
+    conv = (conversation_id or "").strip()
+    if not conv:
+        return
+    if conv in _MEM_SUBS:
+        _MEM_SUBS[conv]["enabled"] = False
+    table = _get_ddb_table()
+    if table is not None:
+        try:
+            table.delete_item(Key={"conversation_id": SUBSCRIPTIONS_PK, "ts_id": conv})
+        except Exception as exc:
+            logger.warning("DynamoDB disable_digest_subscription failed: %s", exc)
+
+
+def list_digest_subscriptions() -> list[dict[str, Any]]:
+    """Return all enabled Teams proactive daily-digest subscriptions."""
+    table = _get_ddb_table()
+    if table is not None:
+        try:
+            from boto3.dynamodb.conditions import Key
+
+            resp = table.query(KeyConditionExpression=Key("conversation_id").eq(SUBSCRIPTIONS_PK))
+            items = resp.get("Items") or []
+            return [it for it in items if it.get("enabled", True)]
+        except Exception as exc:
+            logger.warning("DynamoDB list_digest_subscriptions failed, falling back to memory: %s", exc)
+    return [sub for sub in _MEM_SUBS.values() if sub.get("enabled", True)]

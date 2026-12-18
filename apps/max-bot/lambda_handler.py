@@ -17,7 +17,14 @@ import os
 import re
 from typing import Any
 
-from context_store import get_recent_messages, merge_chat_context, record_message
+from context_store import (
+    disable_digest_subscription,
+    get_recent_messages,
+    merge_chat_context,
+    record_message,
+    save_digest_subscription,
+)
+from daily_digest import fetch_due_work_items, format_digest_markdown, run_scheduled_digests
 from mcp_agent import run_max_agent
 from teams_auth import (
     TeamsAuthError,
@@ -136,6 +143,102 @@ def _handle_agent_endpoint(headers: dict[str, Any], body: dict[str, Any]) -> dic
     return _json_response(200, result)
 
 
+def _maybe_handle_digest_command(
+    activity: dict[str, Any],
+    user_message: str,
+    sender_email: str,
+    app_id: str,
+    app_password: str,
+    tenant_id: str,
+) -> bool:
+    """Handle fast deterministic daily-digest management commands in Teams chats."""
+    lower = re.sub(r"\s+", " ", (user_message or "").strip().lower())
+    conv = activity.get("conversation") or {}
+    conv_id = str(conv.get("id") or "")
+    conv_name = str(conv.get("name") or "")
+    service_url = str(activity.get("serviceUrl") or "")
+    recipient = activity.get("recipient") or {}
+    bot_id = str(recipient.get("id") or f"28:{app_id}")
+    bot_name = str(recipient.get("name") or "Max")
+
+    # 1. Enable daily digest (e.g. "@Max enable daily digest" or "@Max enable daily digest for DEPRE, DE27")
+    if re.search(r"\b(enable|turn on|start|subscribe)\b.*\b(daily\s+digest|digest|daily\s+reminders?)\b", lower):
+        proj_match = re.search(r"\b(?:for|projects?)\s+([A-Za-z0-9_,\s-]+)$", user_message.strip(), flags=re.I)
+        proj_idents: list[str] = []
+        if proj_match:
+            proj_idents = [
+                tok.strip().upper()
+                for tok in re.split(r"[,\s]+", proj_match.group(1))
+                if tok.strip() and tok.strip().lower() not in ("and", "project", "projects")
+            ]
+        save_digest_subscription(
+            conversation_id=conv_id,
+            service_url=service_url,
+            tenant_id=tenant_id,
+            bot_id=bot_id,
+            bot_name=bot_name,
+            conversation_name=conv_name,
+            owner_email=sender_email,
+            project_identifiers=proj_idents,
+            enabled=True,
+        )
+        scope_note = f" (projects: {', '.join(proj_idents)})" if proj_idents else " (all accessible projects)"
+        send_teams_reply(
+            activity,
+            f"Daily Osiris deadline digests are now **enabled** for this chat{scope_note}.\n\n"
+            "- **Schedule:** Every day at **9:00 AM IST** and **4:00 PM IST**\n"
+            "- **Includes:** Overdue, Due Today, and Due Tomorrow open tickets\n"
+            "- Type `@Max digest now` anytime for an instant check-in, or `@Max disable daily digest` to turn it off.",
+            app_id,
+            app_password,
+            tenant_id,
+        )
+        return True
+
+    # 2. Disable daily digest
+    if re.search(r"\b(disable|turn off|stop|unsubscribe)\b.*\b(daily\s+digest|digest|daily\s+reminders?)\b", lower):
+        disable_digest_subscription(conv_id)
+        send_teams_reply(
+            activity,
+            "Daily Osiris deadline digests have been **disabled** for this chat. "
+            "Say `@Max enable daily digest` anytime to turn them back on.",
+            app_id,
+            app_password,
+            tenant_id,
+        )
+        return True
+
+    # 3. Immediate on-demand digest ("@Max digest now" / "@Max run daily digest")
+    if re.search(r"\b(digest\s+now|run\s+(?:daily\s+)?digest|send\s+(?:daily\s+)?digest)\b", lower):
+        try:
+            digest = fetch_due_work_items(owner_email=sender_email)
+            reply = format_digest_markdown(digest, slot="manual")
+        except Exception as exc:
+            reply = f"Sorry, I couldn't build the deadline digest right now: `{exc}`"
+        send_teams_reply(activity, reply, app_id, app_password, tenant_id)
+        return True
+
+    return False
+
+
+def _handle_digest_endpoint(headers: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Token-authenticated endpoint to trigger or preview scheduled digests (`POST /digest/run`)."""
+    expected_token = (os.environ.get("MAX_LAMBDA_AUTH_TOKEN") or "").strip()
+    if not expected_token:
+        return _json_response(503, {"error": "MAX_LAMBDA_AUTH_TOKEN is not configured"})
+
+    auth_header = _header(headers, "authorization")
+    provided = auth_header.split(" ", 1)[1].strip() if auth_header.lower().startswith("bearer ") else ""
+    if not provided or not hmac.compare_digest(provided, expected_token):
+        return _json_response(401, {"error": "Unauthorized"})
+
+    slot = str(body.get("slot") or "manual").strip().lower()
+    dry_run = bool(body.get("dry_run", False))
+    target_conv = str(body.get("conversation_id") or "").strip()
+    result = run_scheduled_digests(slot=slot, dry_run=dry_run, target_conversation_id=target_conv)
+    return _json_response(200, result)
+
+
 def _process_teams_activity_async(activity: dict[str, Any]) -> dict[str, Any]:
     """Run inside the async Lambda self-invocation so Teams never times out."""
     app_id = (os.environ.get("TEAMS_BOT_APP_ID") or "").strip()
@@ -164,6 +267,10 @@ def _process_teams_activity_async(activity: dict[str, Any]) -> dict[str, Any]:
 
     # Resolve the requester's verified corporate email from Teams Bot Framework
     sender_email = get_teams_member_email(activity, app_id, app_password, tenant_id)
+
+    # Fast deterministic commands for enabling/disabling/running scheduled 9AM & 4PM digests
+    if _maybe_handle_digest_command(activity, user_message, sender_email, app_id, app_password, tenant_id):
+        return {"status": "digest_command_handled"}
 
     # Gather full discussion context: Microsoft Graph (RSC) + rolling DynamoDB buffer + quoted reply
     graph_history = fetch_recent_graph_messages(activity, app_id, app_password, tenant_id, limit=25)
@@ -279,10 +386,15 @@ def _handle_teams_webhook(headers: dict[str, Any], activity: dict[str, Any], con
 
 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
-    """AWS Lambda entrypoint for Function URL, API Gateway v2, and async self-invocation."""
+    """AWS Lambda entrypoint for Function URL, EventBridge schedules, and async self-invocation."""
     # 1. Async self-invocation payload
     if isinstance(event, dict) and "_max_async_activity" in event:
         return _process_teams_activity_async(event["_max_async_activity"])
+
+    # 2. Scheduled EventBridge daily digest trigger (9:00 AM IST & 4:00 PM IST)
+    if isinstance(event, dict) and ("_max_digest_slot" in event or event.get("source") == "aws.events"):
+        slot = str(event.get("_max_digest_slot") or "morning").strip().lower()
+        return run_scheduled_digests(slot=slot, dry_run=False)
 
     http = (event.get("requestContext") or {}).get("http") or {}
     method = str(http.get("method") or event.get("httpMethod") or "GET").upper()
@@ -302,6 +414,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
 
     if method == "POST" and path == "/agent":
         return _handle_agent_endpoint(headers, _parse_body(event))
+
+    if method == "POST" and path == "/digest/run":
+        return _handle_digest_endpoint(headers, _parse_body(event))
 
     if method == "POST" and path in ("/", "/teams/bot", "/api/teams/bot"):
         return _handle_teams_webhook(headers, _parse_body(event), context)
