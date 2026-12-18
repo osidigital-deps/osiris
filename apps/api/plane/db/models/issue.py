@@ -3,6 +3,7 @@
 # See the LICENSE file for details.
 
 # Python import
+from datetime import datetime, time as dt_time
 from uuid import uuid4
 
 import pytz
@@ -273,24 +274,59 @@ class Issue(ChangeTrackerMixin, ProjectBaseModel):
             zone = pytz.UTC
         return timezone.now().astimezone(zone).date()
 
+    def _completed_at_for_date(self, target_date):
+        """Convert a completion date (e.g. actual_end_date) to noon in the project's timezone (stored as UTC)."""
+        try:
+            zone = pytz.timezone(self.project.timezone or "UTC")
+        except (pytz.UnknownTimeZoneError, AttributeError):
+            zone = pytz.UTC
+        return zone.localize(datetime.combine(target_date, dt_time(12, 0))).astimezone(pytz.UTC)
+
     def _sync_completed_at(self, kwargs):
-        """Update completed_at when state changes. Returns kwargs."""
+        """Keep completed_at and actual_end_date in sync while respecting explicit caller-supplied dates."""
         if not self.state:
             return kwargs
-        if not self._state.adding and not self.has_changed("state_id"):
-            return kwargs
 
-        was_completed = self.completed_at is not None
-        if self.state.group == StateGroup.COMPLETED.value:
-            self.completed_at = timezone.now()
-            # keep a date someone already entered; otherwise it finished today
-            if self.actual_end_date is None:
-                self.actual_end_date = self._project_today()
+        state_changed = self._state.adding or self.has_changed("state_id")
+        completed_at_changed = self.has_changed("completed_at")
+        actual_end_changed = self.has_changed("actual_end_date")
+
+        if not state_changed:
+            # Already in completed state: allow explicit edits to either completed_at or actual_end_date
+            if self.state.group == StateGroup.COMPLETED.value:
+                if completed_at_changed and self.completed_at is not None and not actual_end_changed:
+                    try:
+                        zone = pytz.timezone(self.project.timezone or "UTC")
+                    except (pytz.UnknownTimeZoneError, AttributeError):
+                        zone = pytz.UTC
+                    self.actual_end_date = self.completed_at.astimezone(zone).date()
+                elif actual_end_changed and self.actual_end_date is not None and not completed_at_changed:
+                    self.completed_at = self._completed_at_for_date(self.actual_end_date)
+                else:
+                    return kwargs
+            else:
+                return kwargs
         else:
-            self.completed_at = None
-            # reopened: the old finish date no longer holds
-            if was_completed:
-                self.actual_end_date = None
+            was_completed = self.completed_at is not None and not completed_at_changed
+            if self.state.group == StateGroup.COMPLETED.value:
+                if completed_at_changed and self.completed_at is not None:
+                    if self.actual_end_date is None:
+                        try:
+                            zone = pytz.timezone(self.project.timezone or "UTC")
+                        except (pytz.UnknownTimeZoneError, AttributeError):
+                            zone = pytz.UTC
+                        self.actual_end_date = self.completed_at.astimezone(zone).date()
+                elif self.actual_end_date is not None:
+                    self.completed_at = self._completed_at_for_date(self.actual_end_date)
+                else:
+                    self.completed_at = timezone.now()
+                    self.actual_end_date = self._project_today()
+            else:
+                if not completed_at_changed:
+                    self.completed_at = None
+                # reopened: the old finish date no longer holds unless explicitly passed
+                if was_completed and not actual_end_changed:
+                    self.actual_end_date = None
 
         update_fields = kwargs.get("update_fields")
         if update_fields is not None:

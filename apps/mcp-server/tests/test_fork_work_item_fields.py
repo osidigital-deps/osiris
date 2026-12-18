@@ -78,6 +78,7 @@ def test_update_sends_lead_reviewer_hold_and_actual_end_date(mcp, calls):
             "reviewer": USER,
             "held_for": "44444444-4444-4444-4444-444444444444",
             "actual_end_date": "2026-12-05",
+            "completed_at": "2026-12-05T12:00:00Z",
         },
     )
     method, url, body = calls[-1]
@@ -88,6 +89,7 @@ def test_update_sends_lead_reviewer_hold_and_actual_end_date(mcp, calls):
         "reviewer": USER,
         "held_for": "44444444-4444-4444-4444-444444444444",
         "actual_end_date": "2026-12-05",
+        "completed_at": "2026-12-05T12:00:00Z",
     }
 
 

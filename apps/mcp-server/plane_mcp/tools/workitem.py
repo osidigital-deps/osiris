@@ -74,6 +74,7 @@ WRITE_FIELDS = (
     "reviewer",
     "held_for",
     "actual_end_date",
+    "completed_at",
 )
 QUERY_FIELDS = ("order_by", "per_page", "cursor", "expand", "fields", "external_id", "external_source")
 
@@ -172,12 +173,14 @@ FOOTER = (
     "resource first if you only have a name.\n"
     "lead and reviewer are user ids of project members (the person accountable for the item, and who reviews it); "
     "held_for is the id of another work item this one is on hold for; actual_end_date (YYYY-MM-DD) is when the "
-    "work really finished. Pass null to clear any of them. Custom property values are set with the "
+    "work really finished; completed_at (YYYY-MM-DD or ISO-8601 timestamp) is editable and controls the completion "
+    "timestamp (setting actual_end_date on a Done item also aligns completed_at). Pass null to clear any of them. "
+    "Custom property values are set with the "
     "custom_property tool.\n"
     "description_stripped is plain text and is wrapped into HTML on save; description_html wins "
     "if both are given.\n"
     "To clear a field on update: assignees=[] or labels=[], and start_date=null, target_date=null, "
-    "lead=null, reviewer=null, held_for=null or actual_end_date=null. A field you leave out is not changed.\n"
+    "lead=null, reviewer=null, held_for=null, actual_end_date=null or completed_at=null. A field you leave out is not changed.\n"
     "fields is a sparse fieldset: use `project`, not project_id, and `description_html`, not "
     "description.\n"
     f"count group_by and sub_group_by accept: {', '.join(GROUP_BY_VALUES)}. These are grouping "
@@ -273,6 +276,7 @@ def register(mcp: FastMCP) -> None:
         reviewer: str | None = "",
         held_for: str | None = "",
         actual_end_date: str | None = "",
+        completed_at: str | None = "",
         target_project_id: str = "",
     ) -> WorkItem | WorkItemDetail | WorkItemSearch | dict[str, Any] | list[Any] | str | None:
         client, workspace_slug = get_plane_client_context()
@@ -313,7 +317,13 @@ def register(mcp: FastMCP) -> None:
                 "state": opt(state),
                 "estimate_point": opt(estimate_point),
             }
-            fork = {"lead": lead, "reviewer": reviewer, "held_for": held_for, "actual_end_date": actual_end_date}
+            fork = {
+                "lead": lead,
+                "reviewer": reviewer,
+                "held_for": held_for,
+                "actual_end_date": actual_end_date,
+                "completed_at": completed_at,
+            }
             payload |= {field: opt(value) for field, value in fork.items()}
             supplied = {field: value for field, value in payload.items() if value is not None}
             clearable = {"start_date": start_date, "target_date": target_date, **fork}
