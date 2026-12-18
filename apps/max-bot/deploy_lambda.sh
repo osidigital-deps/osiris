@@ -131,6 +131,12 @@ if os.environ.get("MAX_BOT_EMAIL_MAP"):
     vars_map["MAX_BOT_EMAIL_MAP"] = os.environ["MAX_BOT_EMAIL_MAP"]
 if os.environ.get("PLANE_MCP_URL"):
     vars_map["PLANE_MCP_URL"] = os.environ["PLANE_MCP_URL"]
+if os.environ.get("M365_MCP_URL"):
+    vars_map["M365_MCP_URL"] = os.environ["M365_MCP_URL"]
+if os.environ.get("M365_MCP_API_KEY"):
+    vars_map["M365_MCP_API_KEY"] = os.environ["M365_MCP_API_KEY"]
+if os.environ.get("MAX_M365_OWNER_EMAILS"):
+    vars_map["MAX_M365_OWNER_EMAILS"] = os.environ["MAX_M365_OWNER_EMAILS"]
 print(json.dumps({"Variables": vars_map}))
 ')
 
@@ -171,7 +177,7 @@ if [[ -z "$FUNC_URL" || "$FUNC_URL" == "None" ]]; then
     --function-url-auth-type NONE >/dev/null 2>&1 || true
 fi
 
-echo "[7/7] Configuring EventBridge daily digest schedules (9:00 AM IST & 4:00 PM IST)..."
+echo "[7/7] Configuring EventBridge daily (9AM/4PM IST) & weekly Thursday (6PM IST) schedules..."
 FUNC_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNC_NAME}"
 for RULE_DEF in "osiris-max-digest-9am-ist|cron(30 3 * * ? *)|morning" "osiris-max-digest-4pm-ist|cron(30 10 * * ? *)|afternoon"; do
   IFS='|' read -r RULE_NAME CRON_EXPR SLOT_NAME <<< "$RULE_DEF"
@@ -194,6 +200,26 @@ for RULE_DEF in "osiris-max-digest-9am-ist|cron(30 3 * * ? *)|morning" "osiris-m
     --rule "$RULE_NAME" \
     --targets "[{\"Id\":\"max-digest-${SLOT_NAME}\",\"Arn\":\"${FUNC_ARN}\",\"Input\":\"{\\\"_max_digest_slot\\\":\\\"${SLOT_NAME}\\\"}\"}]" >/dev/null
 done
+
+WEEKLY_RULE_NAME="osiris-max-presales-weekly-thu-ist"
+WEEKLY_RULE_ARN=$(aws events put-rule \
+  --region "$REGION" \
+  --name "$WEEKLY_RULE_NAME" \
+  --schedule-expression "cron(30 12 ? * THU *)" \
+  --state ENABLED \
+  --description "Max Osiris Presales Weekly Digest (Thursday 6:00 PM IST)" \
+  --query 'RuleArn' --output text)
+aws lambda add-permission \
+  --region "$REGION" \
+  --function-name "$FUNC_NAME" \
+  --statement-id "AllowEventBridge-${WEEKLY_RULE_NAME}" \
+  --action "lambda:InvokeFunction" \
+  --principal "events.amazonaws.com" \
+  --source-arn "$WEEKLY_RULE_ARN" >/dev/null 2>&1 || true
+aws events put-targets \
+  --region "$REGION" \
+  --rule "$WEEKLY_RULE_NAME" \
+  --targets "[{\"Id\":\"max-presales-weekly\",\"Arn\":\"${FUNC_ARN}\",\"Input\":\"{\\\"_max_weekly_digest\\\":true,\\\"days\\\":7}\"}]" >/dev/null
 
 if [[ "$SYNC_PSR" == "1" ]]; then
   echo "[PSR] Syncing MAX_BOT_SERVICE_TOKEN to PSR EC2 /opt/plane/.env and recreating api..."

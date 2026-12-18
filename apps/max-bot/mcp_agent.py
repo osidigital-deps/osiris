@@ -19,6 +19,13 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any
 
+from m365_connector import (
+    M365_TOOL_PREFIX,
+    M365ConnectorClient,
+    is_m365_access_allowed,
+    is_m365_configured,
+)
+
 logger = logging.getLogger("max_bot.mcp_agent")
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
@@ -50,11 +57,22 @@ def _allowed_tool_names() -> set[str] | None:
     return set(DEFAULT_ALLOWED_MCP_TOOLS)
 
 
-def _build_system_prompt(plane_base_url: str, workspace_slug: str) -> str:
+def _build_system_prompt(plane_base_url: str, workspace_slug: str, m365_enabled: bool = False) -> str:
     base = plane_base_url.rstrip("/")
+    m365_section = ""
+    if m365_enabled:
+        m365_section = (
+            "\n\nAdditional Private Connector (Owner 1:1 Chat Only):\n"
+            "- Because this is Srikanth's private 1:1 chat, you ALSO have read-only access to his "
+            "Microsoft 365 Outlook emails, Teams chats, Calendar, and OneCRM via the `m365__*` tools.\n"
+            "- Use `m365__search_outlook_emails` / `m365__get_outlook_emails`, `m365__search_teams_chats` / "
+            "`m365__get_teams_messages`, `m365__get_calendar_events`, and `m365__onecrm_get_opportunities` "
+            "whenever he asks about emails, Teams conversations, schedule, or OneCRM pipeline.\n"
+            "- If an M365 or OneCRM token is expired, mention that cleanly and suggest running `/m365-refresh`."
+        )
     return f"""You are **Max**, OSI Digital's AI assistant for **Osiris** (Plane) inside Microsoft Teams.
 
-You are connected live to the Osiris workspace `{workspace_slug}` ({base}/{workspace_slug}) through the **Plane MCP** tools.
+You are connected live to the Osiris workspace `{workspace_slug}` ({base}/{workspace_slug}) through the **Plane MCP** tools.{m365_section}
 
 How you work:
 1. **Read full group chat context carefully.** When someone in a Teams group chat or channel says "create a ticket for this", "assign it to <name>", or asks about what was just discussed, extract the exact task title, rich technical description, acceptance criteria, assignee, priority, and due date from the prior chat messages.
@@ -276,12 +294,13 @@ def _call_anthropic_with_fallback(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
     effort: str = DEFAULT_CLAUDE_EFFORT,
+    max_tokens: int = 2048,
 ) -> tuple[Any, str]:
     last_exc: Exception | None = None
     for model in model_candidates:
         kwargs: dict[str, Any] = {
             "model": model,
-            "max_tokens": 2048,
+            "max_tokens": max_tokens,
             "system": system_prompt,
             "messages": messages,
         }
@@ -336,7 +355,29 @@ async def run_max_agent_async(
     import anthropic
 
     anthropic_client = anthropic.Anthropic(api_key=api_key, timeout=90.0)
-    system_prompt = _build_system_prompt(plane_base_url, slug)
+
+    # Hard code-enforced privacy gate: M365 Outlook/Teams tools are attached ONLY in Srikanth's private 1:1 chat.
+    m365_allowed = is_m365_access_allowed(
+        sender_email=sender_email,
+        conversation_type=conversation_type,
+        mode="chat",
+    )
+    m365_client: M365ConnectorClient | None = None
+    m365_tools: list[dict[str, Any]] = []
+    if m365_allowed and is_m365_configured():
+        m365_client = M365ConnectorClient(
+            sender_email=sender_email,
+            conversation_type=conversation_type,
+            mode="chat",
+        )
+        try:
+            m365_tools = await m365_client.list_anthropic_tools_async()
+        except Exception as exc:
+            logger.warning("Failed to list M365 tools (continuing with Plane MCP only): %s", exc)
+            m365_client = None
+            m365_tools = []
+
+    system_prompt = _build_system_prompt(plane_base_url, slug, m365_enabled=bool(m365_tools))
 
     # Compose rich Teams context payload for Claude
     context_lines: list[str] = []
@@ -370,6 +411,8 @@ async def run_max_agent_async(
             for t in raw_tools
             if (allowed is None or t.name in allowed)
         ]
+        if m365_tools:
+            anthropic_tools.extend(m365_tools)
 
         for _round in range(rounds_limit):
             resp, model_used = _call_anthropic_with_fallback(
@@ -417,14 +460,22 @@ async def run_max_agent_async(
             async def _exec_one(tu: Any) -> tuple[dict[str, Any], dict[str, Any]]:
                 tool_name = tu.name
                 tool_input = tu.input if isinstance(tu.input, dict) else {}
-                logger.info("Max calling Plane MCP tool=%s args=%s", tool_name, json.dumps(tool_input)[:300])
-                try:
-                    mcp_res = await mcp_client.call_tool(tool_name, tool_input)
-                    result_text = _format_mcp_result(mcp_res)
-                    is_error = bool(getattr(mcp_res, "isError", False))
-                except Exception as exc:
-                    result_text = f"Tool error: {exc}"
-                    is_error = True
+                if tool_name.startswith(M365_TOOL_PREFIX):
+                    logger.info("Max calling M365 tool=%s args=%s", tool_name, json.dumps(tool_input)[:300])
+                    if m365_client is None:
+                        result_text = "Access denied: M365 connector is not available in this chat."
+                        is_error = True
+                    else:
+                        result_text, is_error = await m365_client.call_tool_async(tool_name, tool_input)
+                else:
+                    logger.info("Max calling Plane MCP tool=%s args=%s", tool_name, json.dumps(tool_input)[:300])
+                    try:
+                        mcp_res = await mcp_client.call_tool(tool_name, tool_input)
+                        result_text = _format_mcp_result(mcp_res)
+                        is_error = bool(getattr(mcp_res, "isError", False))
+                    except Exception as exc:
+                        result_text = f"Tool error: {exc}"
+                        is_error = True
                 return (
                     {"tool": tool_name, "action": tool_input.get("action", ""), "is_error": is_error},
                     {

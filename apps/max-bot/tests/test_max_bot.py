@@ -240,3 +240,162 @@ def test_daily_digest_enable_disable_and_scheduled_event(monkeypatch):
     disable_msg = {**enable_msg, "id": "m-dis", "text": "<at>Max</at> disable daily digest"}
     lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=disable_msg))
     assert context_store.list_digest_subscriptions() == []
+
+
+def test_m365_privacy_gate_and_readonly_allowlist(monkeypatch):
+    import m365_connector
+
+    monkeypatch.setenv("M365_MCP_URL", "https://osione-mcp.oneenginehq.com/mcp")
+    monkeypatch.setenv("M365_MCP_API_KEY", "ro-secret-key")
+    monkeypatch.delenv("MAX_M365_OWNER_EMAILS", raising=False)
+
+    # 1. Srikanth in private 1:1 chat -> ALLOWED
+    assert m365_connector.is_m365_access_allowed(
+        sender_email="sdoddi@osius.com", conversation_type="personal", mode="chat"
+    )
+    assert m365_connector.is_m365_access_allowed(
+        sender_email="SDODDI@OSIDIGITAL.COM", conversation_type="personal", mode="chat"
+    )
+
+    # 2. Srikanth in shared group chat (non-digest chat mode) -> BLOCKED (prevents leaking 1:1 data)
+    assert not m365_connector.is_m365_access_allowed(
+        sender_email="sdoddi@osius.com", conversation_type="groupChat", mode="chat"
+    )
+    assert not m365_connector.is_m365_access_allowed(
+        sender_email="sdoddi@osidigital.com", conversation_type="channel", mode="chat"
+    )
+
+    # 3. Any other user in 1:1 OR group chat -> BLOCKED
+    assert not m365_connector.is_m365_access_allowed(
+        sender_email="sdeshi@osius.com", conversation_type="personal", mode="chat"
+    )
+    assert not m365_connector.is_m365_access_allowed(
+        sender_email="sdeshi@osidigital.com", conversation_type="groupChat", mode="chat"
+    )
+
+    # 4. Dedicated Presales Weekly Digest mode -> ALLOWED (sanitized executive summary only)
+    assert m365_connector.is_m365_access_allowed(mode="presales_weekly_digest")
+
+    # 5. Client enforces BOTH caller gate and strict read-only tool allowlist
+    non_owner_client = m365_connector.M365ConnectorClient(
+        sender_email="sdeshi@osius.com", conversation_type="personal", mode="chat"
+    )
+    with pytest.raises(PermissionError):
+        non_owner_client.call_tool_sync("get_outlook_emails", {})
+
+    owner_client = m365_connector.M365ConnectorClient(
+        sender_email="sdoddi@osius.com", conversation_type="personal", mode="chat"
+    )
+    for forbidden_write_tool in ("send_teams_message", "send_outlook_email", "m365_update_tokens"):
+        with pytest.raises(PermissionError):
+            owner_client.call_tool_sync(forbidden_write_tool, {})
+
+    # URL normalization strips trailing /mcp
+    base_url, api_key = m365_connector.get_m365_config()
+    assert base_url == "https://osione-mcp.oneenginehq.com"
+    assert api_key == "ro-secret-key"
+
+
+def test_presales_weekly_digest_commands_and_schedule(monkeypatch):
+    import presales_digest
+
+    context_store._MEM_WEEKLY_SUBS.clear()
+    monkeypatch.setenv("TEAMS_BOT_APP_ID", "ea6f6e20-c3b2-44c7-babc-7a58549d36c2")
+    monkeypatch.setenv("TEAMS_BOT_APP_PASSWORD", "bot-pass")
+    monkeypatch.setenv("TEAMS_BOT_TENANT_ID", "4d6dcb98-9bc7-417d-a5bc-6e16ec2eded8")
+    monkeypatch.setenv("MAX_LAMBDA_AUTH_TOKEN", "max-weekly-secret")
+    monkeypatch.setenv("MAX_SYNC_TEAMS", "1")
+    monkeypatch.setattr(lambda_handler, "verify_bot_framework_jwt", lambda **kwargs: {"aud": "ea6f6e20"})
+    monkeypatch.setattr(lambda_handler, "send_typing_indicator", lambda *a, **k: None)
+
+    replies = []
+    monkeypatch.setattr(lambda_handler, "send_teams_reply", lambda act, text, *a: replies.append(text))
+
+    conv_id = "19:deps-weekly-chat@thread.v2"
+    base_msg = {
+        "type": "message",
+        "id": "m-wk-1",
+        "serviceUrl": "https://smba.trafficmanager.net/amer/",
+        "conversation": {"id": conv_id, "conversationType": "groupChat", "name": "DE Leadership"},
+        "from": {"id": "u2", "name": "Shivudu"},
+        "recipient": {"id": "28:ea6f6e20", "name": "Max"},
+        "entities": [{"type": "mention", "text": "<at>Max</at>", "mentioned": {"id": "28:ea6f6e20", "name": "Max"}}],
+        "text": "<at>Max</at> enable presales weekly digest",
+    }
+
+    # 1. Non-owner cannot enable scheduled weekly digests
+    monkeypatch.setattr(lambda_handler, "get_teams_member_email", lambda *a, **k: "sdeshi@osius.com")
+    lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=base_msg))
+    assert any("Only Srikanth" in r for r in replies)
+    assert context_store.list_weekly_digest_subscriptions() == []
+
+    # 2. Srikanth enables weekly digest with greeting
+    replies.clear()
+    monkeypatch.setattr(lambda_handler, "get_teams_member_email", lambda *a, **k: "sdoddi@osius.com")
+    en_msg = {**base_msg, "id": "m-wk-2", "text": "<at>Max</at> enable presales weekly digest for Basava"}
+    lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=en_msg))
+    assert any("Thursday at 6:00 PM IST" in r for r in replies)
+    subs = context_store.list_weekly_digest_subscriptions()
+    assert len(subs) == 1
+    assert subs[0]["greeting"] == "Hi Basava,"
+
+    # 3. On-demand Presales Weekly Digest command
+    sample_digest = {
+        "markdown": (
+            "Hi Basava,\n"
+            "Here is our presales update for Fri 11 Dec to Fri 18 Dec (IST).\n"
+            "**Section 1: Executive Snapshot**\n"
+            "**Section 2: Presales Updates**\n"
+            "**Section 3: Initiatives**\n"
+            "**Section 4: Delivery**\n"
+            "**Section 5: Key Dates Next Week**"
+        ),
+        "model": "claude-sonnet-5-5",
+        "window": {"start_date": "2026-12-11", "end_date": "2026-12-18", "days": 10},
+        "sources_summary": {"plane_ok": True, "m365_healthy": True, "onecrm_healthy": True},
+    }
+    captured_days = {}
+
+    def fake_gen(**kwargs):
+        captured_days.update(kwargs)
+        return sample_digest
+
+    monkeypatch.setattr(lambda_handler, "generate_presales_weekly_digest", fake_gen)
+    replies.clear()
+    run_msg = {**base_msg, "id": "m-wk-3", "text": "<at>Max</at> presales weekly digest last 10 days"}
+    lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=run_msg))
+    assert captured_days["days"] == 10
+    assert len(replies) == 1
+    assert "Section 1: Executive Snapshot" in replies[0]
+    assert "\u2014" not in replies[0]
+
+    # 4. EventBridge Thursday trigger posts proactively to subscribed chat
+    posted_weekly = []
+    monkeypatch.setattr(presales_digest, "collect_presales_digest_sources", lambda **kwargs: {"start_date": "2026-12-11", "end_date": "2026-12-18", "days": 7})
+    monkeypatch.setattr(presales_digest, "generate_presales_weekly_digest", lambda **kwargs: sample_digest)
+    monkeypatch.setattr(presales_digest, "send_teams_activity", lambda **kwargs: posted_weekly.append(kwargs["payload"]["text"]))
+
+    ev_res = lambda_handler.handler({"_max_weekly_digest": True, "days": 7})
+    assert ev_res["subscriptions_processed"] == 1
+    assert ev_res["results"][0]["posted"] is True
+    assert len(posted_weekly) == 1
+    assert "Section 5: Key Dates Next Week" in posted_weekly[0]
+
+    # 5. POST /digest/weekly requires Bearer auth
+    unauth = lambda_handler.handler(_http_event("POST", "/digest/weekly", body={"dry_run": True}))
+    assert unauth["statusCode"] == 401
+    authed = lambda_handler.handler(
+        _http_event(
+            "POST",
+            "/digest/weekly",
+            headers={"Authorization": "Bearer max-weekly-secret"},
+            body={"dry_run": True, "days": 7},
+        )
+    )
+    assert authed["statusCode"] == 200
+    assert json.loads(authed["body"])["dry_run"] is True
+
+    # 6. Srikanth disables weekly digest
+    dis_msg = {**base_msg, "id": "m-wk-4", "text": "<at>Max</at> disable presales weekly digest"}
+    lambda_handler.handler(_http_event("POST", "/teams/bot", headers={"Authorization": "Bearer ok"}, body=dis_msg))
+    assert context_store.list_weekly_digest_subscriptions() == []

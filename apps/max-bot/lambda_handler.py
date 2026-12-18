@@ -19,13 +19,17 @@ from typing import Any
 
 from context_store import (
     disable_digest_subscription,
+    disable_weekly_digest_subscription,
     get_recent_messages,
     merge_chat_context,
     record_message,
     save_digest_subscription,
+    save_weekly_digest_subscription,
 )
 from daily_digest import fetch_due_work_items, format_digest_markdown, run_scheduled_digests
+from m365_connector import is_m365_configured, is_m365_owner
 from mcp_agent import run_max_agent
+from presales_digest import generate_presales_weekly_digest, run_scheduled_weekly_digests
 from teams_auth import (
     TeamsAuthError,
     extract_quoted_context,
@@ -161,6 +165,95 @@ def _maybe_handle_digest_command(
     bot_id = str(recipient.get("id") or f"28:{app_id}")
     bot_name = str(recipient.get("name") or "Max")
 
+    # 0a. Enable Presales Weekly Digest (strictly restricted to Srikanth)
+    if re.search(
+        r"\b(enable|turn on|start|subscribe)\b.*\b(presales\s+weekly\s+(?:digest|update)|weekly\s+presales\s+(?:digest|update)|presales\s+digest)\b",
+        lower,
+    ):
+        if not is_m365_owner(sender_email):
+            send_teams_reply(
+                activity,
+                "Only Srikanth can enable or disable scheduled Presales Weekly Digests for a chat.",
+                app_id,
+                app_password,
+                tenant_id,
+            )
+            return True
+        greet_match = re.search(r"\bfor\s+([A-Za-z][A-Za-z\s]{1,40})$", user_message.strip(), flags=re.I)
+        greeting = f"Hi {greet_match.group(1).strip()}," if greet_match else ""
+        save_weekly_digest_subscription(
+            conversation_id=conv_id,
+            service_url=service_url,
+            tenant_id=tenant_id,
+            bot_id=bot_id,
+            bot_name=bot_name,
+            conversation_name=conv_name,
+            owner_email=sender_email,
+            greeting=greeting,
+            days=7,
+            enabled=True,
+        )
+        greet_note = f"\n- **Greeting:** `{greeting}`" if greeting else ""
+        send_teams_reply(
+            activity,
+            "Presales Weekly Digest is now **enabled** for this chat.\n\n"
+            "- **Schedule:** Every **Thursday at 6:00 PM IST**\n"
+            "- **Sources:** Osiris (Plane) + Read-only Outlook, Teams, Calendar, and OneCRM (executive summary only)"
+            f"{greet_note}\n"
+            "- Say `@Max presales weekly digest` anytime for an instant update, or `@Max disable presales weekly digest` to turn it off.",
+            app_id,
+            app_password,
+            tenant_id,
+        )
+        return True
+
+    # 0b. Disable Presales Weekly Digest (strictly restricted to Srikanth)
+    if re.search(
+        r"\b(disable|turn off|stop|unsubscribe)\b.*\b(presales\s+weekly\s+(?:digest|update)|weekly\s+presales\s+(?:digest|update)|presales\s+digest)\b",
+        lower,
+    ):
+        if not is_m365_owner(sender_email):
+            send_teams_reply(
+                activity,
+                "Only Srikanth can enable or disable scheduled Presales Weekly Digests for a chat.",
+                app_id,
+                app_password,
+                tenant_id,
+            )
+            return True
+        disable_weekly_digest_subscription(conv_id)
+        send_teams_reply(
+            activity,
+            "Scheduled Presales Weekly Digests have been **disabled** for this chat. "
+            "Say `@Max enable presales weekly digest` anytime to turn them back on.",
+            app_id,
+            app_password,
+            tenant_id,
+        )
+        return True
+
+    # 0c. On-demand Presales Weekly Digest ("@Max presales weekly digest", "@Max presales update", etc.)
+    if re.search(
+        r"\b(presales\s+weekly\s+(?:digest|update)|weekly\s+presales\s+(?:digest|update)|presales\s+(?:digest|update))\b",
+        lower,
+    ):
+        days_match = re.search(r"\b(?:last|past)\s+(\d{1,2})\s+days?\b", lower)
+        days = max(1, min(int(days_match.group(1)), 21)) if days_match else 7
+        greet_match = re.search(r"\bfor\s+([A-Za-z][A-Za-z\s]{1,35})(?:\s+last\s+\d+\s+days?)?$", user_message.strip(), flags=re.I)
+        greeting = ""
+        if greet_match:
+            cand = greet_match.group(1).strip()
+            if cand.lower() not in ("this week", "last week", "presales", "the week"):
+                greeting = f"Hi {cand},"
+        try:
+            digest = generate_presales_weekly_digest(days=days, greeting=greeting)
+            reply = digest["markdown"]
+        except Exception as exc:
+            logger.exception("Presales weekly digest generation failed")
+            reply = f"Sorry, I couldn't build the Presales Weekly Digest right now: `{exc}`"
+        send_teams_reply(activity, reply, app_id, app_password, tenant_id)
+        return True
+
     # 1. Enable daily digest (e.g. "@Max enable daily digest" or "@Max enable daily digest for DEPRE, DE27")
     if re.search(r"\b(enable|turn on|start|subscribe)\b.*\b(daily\s+digest|digest|daily\s+reminders?)\b", lower):
         proj_match = re.search(r"\b(?:for|projects?)\s+([A-Za-z0-9_,\s-]+)$", user_message.strip(), flags=re.I)
@@ -236,6 +329,30 @@ def _handle_digest_endpoint(headers: dict[str, Any], body: dict[str, Any]) -> di
     dry_run = bool(body.get("dry_run", False))
     target_conv = str(body.get("conversation_id") or "").strip()
     result = run_scheduled_digests(slot=slot, dry_run=dry_run, target_conversation_id=target_conv)
+    return _json_response(200, result)
+
+
+def _handle_weekly_digest_endpoint(headers: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Token-authenticated endpoint to trigger or preview the Presales Weekly Digest (`POST /digest/weekly`)."""
+    expected_token = (os.environ.get("MAX_LAMBDA_AUTH_TOKEN") or "").strip()
+    if not expected_token:
+        return _json_response(503, {"error": "MAX_LAMBDA_AUTH_TOKEN is not configured"})
+
+    auth_header = _header(headers, "authorization")
+    provided = auth_header.split(" ", 1)[1].strip() if auth_header.lower().startswith("bearer ") else ""
+    if not provided or not hmac.compare_digest(provided, expected_token):
+        return _json_response(401, {"error": "Unauthorized"})
+
+    dry_run = bool(body.get("dry_run", False))
+    days = int(body.get("days") or 7)
+    target_conv = str(body.get("conversation_id") or "").strip()
+    greeting = str(body.get("greeting") or "").strip()
+    result = run_scheduled_weekly_digests(
+        dry_run=dry_run,
+        days=days,
+        target_conversation_id=target_conv,
+        greeting=greeting,
+    )
     return _json_response(200, result)
 
 
@@ -391,7 +508,12 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     if isinstance(event, dict) and "_max_async_activity" in event:
         return _process_teams_activity_async(event["_max_async_activity"])
 
-    # 2. Scheduled EventBridge daily digest trigger (9:00 AM IST & 4:00 PM IST)
+    # 2a. Scheduled EventBridge Presales Weekly Digest trigger (Thursday 6:00 PM IST)
+    if isinstance(event, dict) and event.get("_max_weekly_digest"):
+        days = int(event.get("days") or 7)
+        return run_scheduled_weekly_digests(dry_run=False, days=days)
+
+    # 2b. Scheduled EventBridge daily digest trigger (9:00 AM IST & 4:00 PM IST)
     if isinstance(event, dict) and ("_max_digest_slot" in event or event.get("source") == "aws.events"):
         slot = str(event.get("_max_digest_slot") or "morning").strip().lower()
         return run_scheduled_digests(slot=slot, dry_run=False)
@@ -409,6 +531,7 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
                 "bot": "Max",
                 "mcp_mode": "http" if (os.environ.get("PLANE_MCP_URL") or "").strip() else "in-process",
                 "workspace": os.environ.get("PLANE_WORKSPACE_SLUG", "de-presales"),
+                "m365_connector_configured": is_m365_configured(),
             },
         )
 
@@ -417,6 +540,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
 
     if method == "POST" and path == "/digest/run":
         return _handle_digest_endpoint(headers, _parse_body(event))
+
+    if method == "POST" and path == "/digest/weekly":
+        return _handle_weekly_digest_endpoint(headers, _parse_body(event))
 
     if method == "POST" and path in ("/", "/teams/bot", "/api/teams/bot"):
         return _handle_teams_webhook(headers, _parse_body(event), context)
