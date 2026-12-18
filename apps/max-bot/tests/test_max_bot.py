@@ -268,43 +268,79 @@ def test_m365_privacy_gate_and_readonly_allowlist(monkeypatch):
     monkeypatch.setenv("M365_MCP_API_KEY", "ro-secret-key")
     monkeypatch.delenv("MAX_M365_OWNER_EMAILS", raising=False)
 
-    # 1. Srikanth in private 1:1 chat -> ALLOWED
-    assert m365_connector.is_m365_access_allowed(
+    # 1. Srikanth in private 1:1 chat -> FULL owner_private (Outlook + Teams + unredacted OneCRM)
+    assert m365_connector.resolve_m365_access_tier(
         sender_email="sdoddi@osius.com", conversation_type="personal", mode="chat"
-    )
+    ) == "owner_private"
     assert m365_connector.is_m365_access_allowed(
         sender_email="SDODDI@OSIDIGITAL.COM", conversation_type="personal", mode="chat"
     )
 
-    # 2. Srikanth in shared group chat (non-digest chat mode) -> BLOCKED (prevents leaking 1:1 data)
+    # 2. Group chat OR any non-owner teammate -> crm_public_redacted (NO Outlook/Teams, NO financials/estimates)
+    assert m365_connector.resolve_m365_access_tier(
+        sender_email="sdoddi@osius.com", conversation_type="groupChat", mode="chat"
+    ) == "crm_public_redacted"
     assert not m365_connector.is_m365_access_allowed(
         sender_email="sdoddi@osius.com", conversation_type="groupChat", mode="chat"
     )
-    assert not m365_connector.is_m365_access_allowed(
-        sender_email="sdoddi@osidigital.com", conversation_type="channel", mode="chat"
-    )
-
-    # 3. Any other user in 1:1 OR group chat -> BLOCKED
-    assert not m365_connector.is_m365_access_allowed(
+    assert m365_connector.resolve_m365_access_tier(
         sender_email="sdeshi@osius.com", conversation_type="personal", mode="chat"
-    )
+    ) == "crm_public_redacted"
     assert not m365_connector.is_m365_access_allowed(
         sender_email="sdeshi@osidigital.com", conversation_type="groupChat", mode="chat"
     )
 
-    # 4. Dedicated Presales Weekly Digest mode -> ALLOWED (sanitized executive summary only)
+    # 3. Dedicated Presales Weekly Digest mode -> presales_weekly_digest
     assert m365_connector.is_m365_access_allowed(mode="presales_weekly_digest")
 
-    # 5. Client enforces BOTH caller gate and strict read-only tool allowlist
-    non_owner_client = m365_connector.M365ConnectorClient(
-        sender_email="sdeshi@osius.com", conversation_type="personal", mode="chat"
+    # 4. In public/group chat: Outlook, Teams, Calendar, and OneCRM estimates are strictly BLOCKED
+    group_client = m365_connector.M365ConnectorClient(
+        sender_email="sdoddi@osius.com", conversation_type="groupChat", mode="chat"
     )
-    with pytest.raises(PermissionError):
-        non_owner_client.call_tool_sync("get_outlook_emails", {})
+    assert group_client.redact_financials is True
+    for forbidden_in_public in (
+        "get_outlook_emails",
+        "search_outlook_emails",
+        "get_teams_messages",
+        "get_calendar_events",
+        "onecrm_get_estimates",
+        "send_teams_message",
+    ):
+        with pytest.raises(PermissionError):
+            group_client.call_tool_sync(forbidden_in_public, {})
 
+    # 5. Financial redaction keeps customer/work/handler fields while stripping ALL costs/values/currency strings
+    sample_crm = {
+        "accountName": "SM Curex",
+        "opportunityName": "SM Curex ERP Modernization",
+        "opportunityOwnerName": "Manoj Devireddy",
+        "primaryPresalesSupport": "Srikanth Doddi",
+        "practiceName": "Digital Engineering",
+        "stageName": "Closed Won",
+        "dealValue": 450000,
+        "estimatedValue": 500000,
+        "grossMargin": 38.5,
+        "billRate": 95,
+        "currencyCode": "USD",
+        "description": "Implemented Oracle ERP integration for $450K with USD 120,000 phase 2 budget.",
+    }
+    redacted = m365_connector.redact_crm_financials(sample_crm)
+    assert redacted["accountName"] == "SM Curex"
+    assert redacted["opportunityOwnerName"] == "Manoj Devireddy"
+    assert redacted["primaryPresalesSupport"] == "Srikanth Doddi"
+    assert redacted["practiceName"] == "Digital Engineering"
+    assert redacted["stageName"] == "Closed Won"
+    for secret_key in ("dealValue", "estimatedValue", "grossMargin", "billRate", "currencyCode"):
+        assert secret_key not in redacted
+    assert "$450K" not in redacted["description"]
+    assert "120,000" not in redacted["description"]
+    assert "[financial figure redacted]" in redacted["description"]
+
+    # 6. Owner private client still blocks ALL write tools
     owner_client = m365_connector.M365ConnectorClient(
         sender_email="sdoddi@osius.com", conversation_type="personal", mode="chat"
     )
+    assert owner_client.redact_financials is False
     for forbidden_write_tool in ("send_teams_message", "send_outlook_email", "m365_update_tokens"):
         with pytest.raises(PermissionError):
             owner_client.call_tool_sync(forbidden_write_tool, {})

@@ -25,7 +25,7 @@ from typing import Any
 
 from context_store import list_weekly_digest_subscriptions
 from daily_digest import _digest_today, _plane_get_paginated
-from m365_connector import M365ConnectorClient, is_m365_configured
+from m365_connector import M365ConnectorClient, is_m365_configured, redact_crm_financials
 from mcp_agent import (
     DEFAULT_CLAUDE_EFFORT,
     DEFAULT_CLAUDE_MODEL,
@@ -298,7 +298,7 @@ def _compact_onecrm_opportunities(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _collect_m365_snapshot(days: int) -> dict[str, Any]:
+def _collect_m365_snapshot(days: int, redact_financials: bool = False) -> dict[str, Any]:
     """Safely collect read-only Outlook, Teams, Calendar, and OneCRM signals under presales_weekly_digest mode."""
     if not is_m365_configured():
         return {
@@ -312,7 +312,10 @@ def _collect_m365_snapshot(days: int) -> dict[str, Any]:
             "onecrm_opportunities": [],
         }
 
-    client = M365ConnectorClient(mode="presales_weekly_digest")
+    client = M365ConnectorClient(
+        mode="presales_weekly_digest",
+        force_redact_financials=redact_financials,
+    )
     since_hours = max(24, min(days * 24, 21 * 24))
     freshness_notes: list[str] = []
 
@@ -393,6 +396,7 @@ def collect_presales_digest_sources(
     workspace_slug: str = "",
     days: int = 7,
     today: dt.date | None = None,
+    redact_financials: bool = False,
 ) -> dict[str, Any]:
     """Collect Osiris (Plane) + M365 Outlook/Teams/Calendar + OneCRM signals in parallel."""
     end_date = today or _digest_today()
@@ -411,7 +415,7 @@ def collect_presales_digest_sources(
             start_date=start_date,
             end_date=end_date,
         )
-        f_m365 = pool.submit(_collect_m365_snapshot, window_days)
+        f_m365 = pool.submit(_collect_m365_snapshot, window_days, redact_financials)
 
         try:
             plane_data = f_plane.result()
@@ -446,11 +450,21 @@ def collect_presales_digest_sources(
     }
 
 
-def _build_weekly_digest_prompt(sources: dict[str, Any], greeting: str = "") -> tuple[str, str]:
+def _build_weekly_digest_prompt(
+    sources: dict[str, Any],
+    greeting: str = "",
+    redact_financials: bool = False,
+) -> tuple[str, str]:
     greeting_instruction = (
         f"Start the very first line with `{greeting.strip()}` followed by a newline, then the opening update line."
         if greeting.strip()
         else "Do NOT add a personal greeting line; start directly with the opening update line."
+    )
+    financial_rule = (
+        "\n- PUBLIC FORUM FINANCIAL RESTRICTION (CRITICAL): This digest is being posted in a shared group chat. "
+        "Do NOT include ANY dollar amounts, contract values, deal sizes, costs, budgets, rates, margins, or currency numbers anywhere in the output."
+        if redact_financials
+        else ""
     )
 
     system_prompt = f"""You are **Max**, OSI Digital's Digital Engineering (DE) Presales Executive Assistant.
@@ -479,7 +493,7 @@ STRICT FORMATTING REQUIREMENTS:
 
 STRICT ACCURACY & PRIVACY RULES:
 - Ground EVERY fact, account, deal value, date, and name strictly in the provided JSON data. NEVER invent accounts, dollar values, or events that are not in the data! If a subsection has no items in the data, write one honest bullet like `- No major updates recorded in this window.`
-- PRIVACY SANITIZATION (CRITICAL): The M365 data comes from Srikanth's private Outlook and Teams connector. Summarize ONLY high-level business presales, initiative, and delivery updates. NEVER include verbatim private 1:1 chat quotes, personal/HR/compensation/leave discussions, phone numbers, credentials, or sensitive personal messages.
+- PRIVACY SANITIZATION (CRITICAL): The M365 data comes from Srikanth's private Outlook and Teams connector. Summarize ONLY high-level business presales, initiative, and delivery updates. NEVER include verbatim private 1:1 chat quotes, personal/HR/compensation/leave discussions, phone numbers, credentials, or sensitive personal messages.{financial_rule}
 - STYLE: Crisp, executive, factual, scannable in Microsoft Teams. NEVER use em dashes (U+2014); use commas, colons, semicolons, parentheses, or standard hyphens only."""
 
     # Compact payload so it comfortably fits within prompt limits
@@ -502,6 +516,7 @@ def generate_presales_weekly_digest(
     greeting: str = "",
     today: dt.date | None = None,
     sources_override: dict[str, Any] | None = None,
+    redact_financials: bool = False,
 ) -> dict[str, Any]:
     """Collect multi-source data and synthesize the 5-section Presales Weekly Digest with Claude."""
     sources = sources_override or collect_presales_digest_sources(
@@ -509,7 +524,10 @@ def generate_presales_weekly_digest(
         workspace_slug=workspace_slug,
         days=days,
         today=today,
+        redact_financials=redact_financials,
     )
+    if redact_financials and sources_override is not None:
+        sources = {**sources, "m365": redact_crm_financials(sources.get("m365") or {})}
 
     api_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if not api_key:
@@ -522,7 +540,11 @@ def generate_presales_weekly_digest(
         if fallback not in model_candidates:
             model_candidates.append(fallback)
 
-    system_prompt, user_prompt = _build_weekly_digest_prompt(sources, greeting=greeting)
+    system_prompt, user_prompt = _build_weekly_digest_prompt(
+        sources,
+        greeting=greeting,
+        redact_financials=redact_financials,
+    )
 
     import anthropic
 
@@ -619,14 +641,17 @@ def run_scheduled_weekly_digests(
         service_url = str(sub.get("service_url") or "https://smba.trafficmanager.net/amer/").strip()
         tenant_id = str(sub.get("tenant_id") or os.environ.get("TEAMS_BOT_TENANT_ID") or "").strip()
         eff_greeting = greeting or str(sub.get("greeting") or "")
+        is_group_chat = conv_id.startswith("19:")
+        cache_key = f"{eff_greeting}|{'redacted' if is_group_chat else 'full'}"
         try:
-            if eff_greeting not in cached_by_greeting:
-                cached_by_greeting[eff_greeting] = generate_presales_weekly_digest(
+            if cache_key not in cached_by_greeting:
+                cached_by_greeting[cache_key] = generate_presales_weekly_digest(
                     days=days,
                     greeting=eff_greeting,
                     sources_override=shared_sources,
+                    redact_financials=is_group_chat,
                 )
-            digest = cached_by_greeting[eff_greeting]
+            digest = cached_by_greeting[cache_key]
             if not dry_run:
                 payload = {
                     "type": "message",

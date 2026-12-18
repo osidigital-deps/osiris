@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import os
+import time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -56,14 +57,32 @@ def _plane_get_paginated(
         req_params = dict(base_params)
         if cursor:
             req_params["cursor"] = cursor
-        resp = httpx.get(
-            f"{base_url.rstrip('/')}{path}",
-            headers=headers,
-            params=req_params,
-            timeout=25.0,
-            follow_redirects=True,
-        )
-        resp.raise_for_status()
+        resp = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = httpx.get(
+                    f"{base_url.rstrip('/')}{path}",
+                    headers=headers,
+                    params=req_params,
+                    timeout=25.0,
+                    follow_redirects=True,
+                )
+                if resp.status_code in (502, 503, 504) and attempt < 2:
+                    logger.warning("Plane API transient %s on %s (attempt %d), retrying...", resp.status_code, path, attempt + 1)
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                resp.raise_for_status()
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+        if last_exc is not None or resp is None:
+            raise last_exc or RuntimeError(f"Plane API request failed for {path}")
         data = resp.json()
         if isinstance(data, list):
             results.extend(data)

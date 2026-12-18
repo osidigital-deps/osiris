@@ -22,8 +22,8 @@ from typing import Any
 from m365_connector import (
     M365_TOOL_PREFIX,
     M365ConnectorClient,
-    is_m365_access_allowed,
     is_m365_configured,
+    resolve_m365_access_tier,
 )
 
 logger = logging.getLogger("max_bot.mcp_agent")
@@ -57,18 +57,34 @@ def _allowed_tool_names() -> set[str] | None:
     return set(DEFAULT_ALLOWED_MCP_TOOLS)
 
 
-def _build_system_prompt(plane_base_url: str, workspace_slug: str, m365_enabled: bool = False) -> str:
+def _build_system_prompt(plane_base_url: str, workspace_slug: str, m365_tier: str = "none") -> str:
     base = plane_base_url.rstrip("/")
     m365_section = ""
-    if m365_enabled:
+    if m365_tier == "owner_private":
         m365_section = (
             "\n\nAdditional Private Connector (Owner 1:1 Chat Only):\n"
             "- Because this is Srikanth's private 1:1 chat, you ALSO have read-only access to his "
-            "Microsoft 365 Outlook emails, Teams chats, Calendar, and OneCRM via the `m365__*` tools.\n"
+            "Microsoft 365 Outlook emails, Teams chats, Calendar, and full OneCRM (including estimates, "
+            "costs, and deal values) via the `m365__*` tools.\n"
             "- Use `m365__search_outlook_emails` / `m365__get_outlook_emails`, `m365__search_teams_chats` / "
-            "`m365__get_teams_messages`, `m365__get_calendar_events`, and `m365__onecrm_get_opportunities` "
-            "whenever he asks about emails, Teams conversations, schedule, or OneCRM pipeline.\n"
+            "`m365__get_teams_messages`, `m365__get_calendar_events`, and `m365__onecrm_get_accounts` / "
+            "`m365__onecrm_get_opportunities` whenever he asks about emails, Teams conversations, schedule, or OneCRM.\n"
             "- If an M365 or OneCRM token is expired, mention that cleanly and suggest running `/m365-refresh`."
+        )
+    elif m365_tier == "crm_public_redacted":
+        m365_section = (
+            "\n\nAdditional Company CRM Connector (OneCRM Account & Work History Only - NO Financials):\n"
+            "- You ALSO have read-only access to **OneCRM** (`m365__onecrm_get_accounts`, `m365__onecrm_get_opportunities`, "
+            "`m365__onecrm_get_opportunity_detail`, `m365__onecrm_get_opportunity_full_bundle`, `m365__onecrm_get_proposals`, "
+            "`m365__onecrm_get_activities`, `m365__onecrm_get_contacts`) to answer questions about whether OSI worked with "
+            "a customer, what work/engagements/practices/technologies were involved, current stage/outcome, and **who handled "
+            "or owned it** (account owner, opportunity owner, presales lead/support).\n"
+            "- Search OneCRM proactively whenever someone asks about a customer, past engagement, or prospect (try partial "
+            "spelling variants too if an exact name returns no match).\n"
+            "- **STRICT COMMERCIAL PRIVACY RULE (PUBLIC FORUM / NON-OWNER):** NEVER mention, estimate, or share deal values, "
+            "contract amounts, costs, pricing, rates, margins, budgets, or dollar/currency figures. If asked for numbers or "
+            "costs, politely explain that financial and pricing details are only shared with Srikanth in private 1:1 chat. "
+            "Do NOT claim to have access to Srikanth's personal Outlook emails or Teams chats here."
         )
     return f"""You are **Max**, OSI Digital's AI assistant for **Osiris** (Plane) inside Microsoft Teams.
 
@@ -356,15 +372,18 @@ async def run_max_agent_async(
 
     anthropic_client = anthropic.Anthropic(api_key=api_key, timeout=90.0)
 
-    # Hard code-enforced privacy gate: M365 Outlook/Teams tools are attached ONLY in Srikanth's private 1:1 chat.
-    m365_allowed = is_m365_access_allowed(
+    # Hard code-enforced privacy tier:
+    # - owner_private (Srikanth 1:1): Outlook + Teams + Calendar + full OneCRM (with financials)
+    # - crm_public_redacted (group chats / non-owners): OneCRM accounts/work/owners ONLY, ALL financials scrubbed in code
+    # - none: Plane MCP only
+    m365_tier = resolve_m365_access_tier(
         sender_email=sender_email,
         conversation_type=conversation_type,
         mode="chat",
     )
     m365_client: M365ConnectorClient | None = None
     m365_tools: list[dict[str, Any]] = []
-    if m365_allowed and is_m365_configured():
+    if m365_tier != "none" and is_m365_configured():
         m365_client = M365ConnectorClient(
             sender_email=sender_email,
             conversation_type=conversation_type,
@@ -373,11 +392,12 @@ async def run_max_agent_async(
         try:
             m365_tools = await m365_client.list_anthropic_tools_async()
         except Exception as exc:
-            logger.warning("Failed to list M365 tools (continuing with Plane MCP only): %s", exc)
+            logger.warning("Failed to list M365/CRM tools (continuing with Plane MCP only): %s", exc)
             m365_client = None
             m365_tools = []
 
-    system_prompt = _build_system_prompt(plane_base_url, slug, m365_enabled=bool(m365_tools))
+    effective_tier = m365_tier if m365_tools else "none"
+    system_prompt = _build_system_prompt(plane_base_url, slug, m365_tier=effective_tier)
 
     # Compose rich Teams context payload for Claude
     context_lines: list[str] = []

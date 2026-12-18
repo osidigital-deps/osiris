@@ -245,8 +245,14 @@ def _maybe_handle_digest_command(
             cand = greet_match.group(1).strip()
             if cand.lower() not in ("this week", "last week", "presales", "the week"):
                 greeting = f"Hi {cand},"
+        conv_type = str(conv.get("conversationType") or "personal").strip().lower()
+        is_public_forum = conv_type in ("groupchat", "channel")
         try:
-            digest = generate_presales_weekly_digest(days=days, greeting=greeting)
+            digest = generate_presales_weekly_digest(
+                days=days,
+                greeting=greeting,
+                redact_financials=is_public_forum,
+            )
             reply = digest["markdown"]
         except Exception as exc:
             logger.exception("Presales weekly digest generation failed")
