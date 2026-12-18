@@ -63,7 +63,6 @@ class TestMeetingAPI:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("LLM_API_KEY", raising=False)
-        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
 
         list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
         transcript = (
@@ -112,7 +111,6 @@ class TestMeetingAPI:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("LLM_API_KEY", raising=False)
-        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
 
         # 1. Start an active recording meeting linked to a project and board
         list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
@@ -186,7 +184,6 @@ class TestMeetingAPI:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("LLM_API_KEY", raising=False)
-        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
 
         # Create a second regular workspace member (non-admin)
         teammate = User.objects.create(
@@ -238,3 +235,62 @@ class TestMeetingAPI:
         assert priv_res.status_code == status.HTTP_200_OK
         assert priv_res.data["is_public"] is False
         assert teammate_client.get(detail_url).status_code == status.HTTP_404_NOT_FOUND
+
+    @pytest.mark.django_db
+    def test_meeting_analysis_uses_anthropic_api_key(self, session_client, workspace_setup, monkeypatch):
+        import json
+        import sys
+        from types import SimpleNamespace
+
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        captured = {}
+
+        class FakeBetaMessages:
+            def create(self, **kwargs):
+                captured["model"] = kwargs["model"]
+                payload = {
+                    "summary": "Team aligned on shipping Anthropic-powered AI features.",
+                    "notes": ["Switched board and meeting AI from Bedrock to Anthropic API."],
+                    "decisions": ["Use ANTHROPIC_API_KEY directly across all AI workflows."],
+                    "topics": ["Anthropic API Migration"],
+                    "action_items": [
+                        {
+                            "title": "Verify ANTHROPIC_API_KEY on production",
+                            "description": "Confirm SSM parameter /plane/anthropic-api-key is active.",
+                            "priority": "high",
+                            "assignee_name": "",
+                            "due_date": "",
+                            "category": "task",
+                        }
+                    ],
+                }
+                return SimpleNamespace(
+                    model="claude-opus-5-5",
+                    content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+                )
+
+        class FakeAnthropic:
+            def __init__(self, api_key, timeout=None):
+                captured["api_key"] = api_key
+                self.beta = SimpleNamespace(messages=FakeBetaMessages())
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-meeting-test-456")
+        monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=FakeAnthropic))
+
+        list_url = reverse("workspace-meetings", kwargs={"slug": ws.slug})
+        res = session_client.post(
+            list_url,
+            {
+                "title": "AI Provider Sync",
+                "project_id": str(proj.id),
+                "transcript": "Let us switch all AI features to the Anthropic API with ANTHROPIC_API_KEY.",
+            },
+            format="json",
+        )
+        assert res.status_code == status.HTTP_201_CREATED
+        assert captured["api_key"] == "sk-ant-meeting-test-456"
+        assert res.data["summary_model"] == "claude-opus-5-5"
+        assert res.data["summary"] == "Team aligned on shipping Anthropic-powered AI features."
+        assert len(res.data["action_items"]) == 1

@@ -223,7 +223,6 @@ class TestBoardAPI:
         proj = workspace_setup["project"]
 
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        monkeypatch.setenv("DISABLE_BEDROCK_AI", "1")
 
         list_url = reverse("workspace-boards", kwargs={"slug": ws.slug})
         board_res = session_client.post(
@@ -394,3 +393,57 @@ ora > lake: CDC Stream
         board.refresh_from_db()
         assert board.data["renderStyle"] == "clean"
         assert all(not n.get("locked") for n in board.data["nodes"])
+
+    @pytest.mark.django_db
+    def test_board_generate_architecture_uses_anthropic_api_key(self, session_client, workspace_setup, monkeypatch):
+        import json
+        import sys
+        from types import SimpleNamespace
+
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        captured = {}
+
+        class FakeBetaMessages:
+            def create(self, **kwargs):
+                captured["model"] = kwargs["model"]
+                payload = {
+                    "title": "Salesforce to Snowflake Sync",
+                    "direction": "LR",
+                    "groups": [{"id": "g1", "title": "AWS VPC"}],
+                    "nodes": [
+                        {"id": "sf", "label": "Salesforce CRM", "sublabel": "REST API", "icon_key": "salesforce", "group_id": "g1"},
+                        {"id": "lake", "label": "Snowflake", "sublabel": "Warehouse", "icon_key": "snowflake", "group_id": "g1"},
+                    ],
+                    "edges": [{"from_id": "sf", "to_id": "lake", "label": "CDC Sync", "dashed": False}],
+                }
+                return SimpleNamespace(
+                    model="claude-opus-5-5",
+                    content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+                )
+
+        class FakeAnthropic:
+            def __init__(self, api_key, timeout=None):
+                captured["api_key"] = api_key
+                self.beta = SimpleNamespace(messages=FakeBetaMessages())
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key-123")
+        monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=FakeAnthropic))
+
+        list_url = reverse("workspace-boards", kwargs={"slug": ws.slug})
+        board_res = session_client.post(list_url, {"name": "Anthropic Arch Board", "project_id": str(proj.id)}, format="json")
+        assert board_res.status_code == status.HTTP_201_CREATED
+        board_id = board_res.data["id"]
+
+        gen_url = reverse("workspace-board-generate-architecture", kwargs={"slug": ws.slug, "pk": board_id})
+        gen_res = session_client.post(
+            gen_url,
+            {"prompt": "Sync Salesforce CRM to Snowflake inside an AWS VPC", "apply": True},
+            format="json",
+        )
+        assert gen_res.status_code == status.HTTP_200_OK
+        assert captured["api_key"] == "sk-ant-test-key-123"
+        assert gen_res.data["model"] == "claude-opus-5-5"
+        arch_keys = {n["iconKey"] for n in gen_res.data["nodes"] if n.get("type") == "arch"}
+        assert arch_keys == {"salesforce", "snowflake"}

@@ -4,8 +4,8 @@
 
 """AI Architecture Diagram Generator for Plane Boards (Eraser / Lucidchart / Excalidraw Studio).
 
-Uses Claude Sonnet 4.5 on AWS Bedrock (live via EC2 IAM role on PSR) or Anthropic/OpenAI API keys
-to turn a natural-language prompt into a clean, multi-tier cloud/system architecture with:
+Uses the Anthropic Claude API (ANTHROPIC_API_KEY) to turn a natural-language prompt into a clean,
+multi-tier cloud/system architecture with:
   - Enclosing group frames (AWS Cloud, VPC, Private Subnet, K8s Cluster, AI Layer, etc.)
   - Typed icon-centered architecture nodes (`type: "arch"`)
   - Labeled orthogonal connectors (`elbow`)
@@ -481,11 +481,8 @@ FRAME_PALETTE = [
     ("rgba(240, 253, 250, 0.58)", "#2DD4BF"),
 ]
 
-DEFAULT_BEDROCK_MODELS = (
-    "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "apac.anthropic.claude-sonnet-4-20250514-v1:0",
-    "apac.amazon.nova-pro-v1:0",
-)
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+FALLBACK_ANTHROPIC_MODEL = "claude-sonnet-4-5-20250929"
 
 ARCH_SYSTEM_PROMPT = f"""You are a principal cloud solutions architect designing crisp, executive-grade system architecture diagrams (like Eraser.io and Lucidchart).
 
@@ -848,80 +845,75 @@ def _fallback_architecture(prompt: str, direction: str = "LR") -> dict:
     return _layout_architecture_spec(spec, direction)
 
 
-def _bedrock_enabled() -> bool:
-    if (os.environ.get("DISABLE_BEDROCK_AI") or "").strip().lower() in ("1", "true", "yes"):
-        return False
-    return bool((os.environ.get("AWS_REGION") or os.environ.get("BEDROCK_REGION") or "").strip())
+def _generate_via_anthropic(user_content: str, api_key: str) -> tuple[dict, str] | None:
+    """Call Anthropic Claude API directly with ANTHROPIC_API_KEY (structured JSON output + tool-use fallback)."""
+    import anthropic
+
+    model = (
+        os.environ.get("BOARD_ARCH_MODEL")
+        or os.environ.get("ANTHROPIC_MODEL")
+        or os.environ.get("MEETING_SUMMARY_MODEL")
+        or DEFAULT_ANTHROPIC_MODEL
+    ).strip()
+    client = anthropic.Anthropic(api_key=api_key, timeout=90.0)
+
+    # 1. Structured JSON schema output (matches timesheet_summary.py with anthropic>=2.x)
+    try:
+        resp = client.beta.messages.create(
+            model=model,
+            max_tokens=4096,
+            system=ARCH_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_content}],
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ARCH_SCHEMA}},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        )
+        text = next((b.text for b in resp.content if getattr(b, "type", "") == "text"), "")
+        if text:
+            return json.loads(text), getattr(resp, "model", model)
+    except Exception as exc:
+        logger.warning("board architecture via Anthropic beta structured output (%s) failed: %s", model, exc)
+
+    # 2. Standard Anthropic Messages API with forced tool-use (works with any standard Anthropic model/key)
+    tool_model = model if model != DEFAULT_ANTHROPIC_MODEL else FALLBACK_ANTHROPIC_MODEL
+    try:
+        resp = client.messages.create(
+            model=tool_model,
+            max_tokens=4096,
+            system=ARCH_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_content}],
+            tools=[
+                {
+                    "name": "emit_architecture_diagram",
+                    "description": "Emit a clean multi-tier architecture diagram with groups, icon nodes, and labeled edges.",
+                    "input_schema": ARCH_SCHEMA,
+                }
+            ],
+            tool_choice={"type": "tool", "name": "emit_architecture_diagram"},
+        )
+        for block in resp.content:
+            if getattr(block, "type", "") == "tool_use" and isinstance(getattr(block, "input", None), dict):
+                return block.input, getattr(resp, "model", tool_model)
+    except Exception as exc:
+        logger.warning("board architecture via Anthropic messages tool-use (%s) failed: %s", tool_model, exc)
+
+    return None
 
 
 def generate_architecture_diagram(prompt: str, direction: str = "LR") -> tuple[dict, str]:
-    """Generate a positioned cloud architecture diagram + Eraser DSL from a natural-language prompt."""
+    """Generate a positioned cloud architecture diagram + Eraser DSL from a natural-language prompt via Anthropic API."""
     user_content = json.dumps({"prompt": (prompt or "").strip()[:4000], "preferred_direction": direction or "LR"})
 
-    # 1. AWS Bedrock Claude Sonnet 4.5 (live on PSR with zero extra API keys!)
-    if _bedrock_enabled():
-        region = (os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "ap-south-1").strip()
-        custom_model = (os.environ.get("BEDROCK_MEETING_MODEL") or "").strip()
-        models = ([custom_model] if custom_model else []) + [m for m in DEFAULT_BEDROCK_MODELS if m != custom_model]
-        try:
-            import boto3
-            from botocore.config import Config
-
-            client = boto3.client(
-                "bedrock-runtime",
-                region_name=region,
-                config=Config(read_timeout=90, connect_timeout=10, retries={"max_attempts": 2}),
-            )
-            tool_config = {
-                "tools": [
-                    {
-                        "toolSpec": {
-                            "name": "emit_architecture_diagram",
-                            "description": "Emit a clean multi-tier architecture diagram with groups, icon nodes, and labeled edges.",
-                            "inputSchema": {"json": ARCH_SCHEMA},
-                        }
-                    }
-                ],
-                "toolChoice": {"tool": {"name": "emit_architecture_diagram"}},
-            }
-            for model_id in models:
-                try:
-                    resp = client.converse(
-                        modelId=model_id,
-                        system=[{"text": ARCH_SYSTEM_PROMPT}],
-                        messages=[{"role": "user", "content": [{"text": user_content}]}],
-                        toolConfig=tool_config,
-                        inferenceConfig={"maxTokens": 4096, "temperature": 0.2},
-                    )
-                    for block in resp.get("output", {}).get("message", {}).get("content", []):
-                        if "toolUse" in block and isinstance(block["toolUse"].get("input"), dict):
-                            short = model_id.split(".")[-1].split("-202")[0]
-                            return _layout_architecture_spec(block["toolUse"]["input"], direction), f"bedrock:{short}"
-                except Exception as exc:
-                    logger.warning("board architecture generation via Bedrock (%s) failed: %s", model_id, exc)
-        except Exception as exc:
-            logger.warning("board architecture bedrock init failed: %s", exc)
-
-    # 2. Direct Anthropic API (if configured)
+    # 1. Direct Anthropic API (ANTHROPIC_API_KEY)
     anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if anthropic_key:
         try:
-            import anthropic
-
-            client = anthropic.Anthropic(api_key=anthropic_key, timeout=90.0)
-            resp = client.beta.messages.create(
-                model=os.environ.get("MEETING_SUMMARY_MODEL", "claude-opus-5-5"),
-                max_tokens=4096,
-                system=ARCH_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": user_content}],
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": ARCH_SCHEMA}},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
-            text = next((b.text for b in resp.content if b.type == "text"), "")
-            return _layout_architecture_spec(json.loads(text), direction), getattr(resp, "model", "claude")
+            result = _generate_via_anthropic(user_content, anthropic_key)
+            if result is not None:
+                spec, model_label = result
+                return _layout_architecture_spec(spec, direction), model_label
         except Exception as exc:
             logger.warning("board architecture generation via Anthropic failed: %s", exc)
 
-    # 3. Deterministic high-quality fallback
+    # 2. Deterministic high-quality fallback when ANTHROPIC_API_KEY is unset or unavailable
     return _fallback_architecture(prompt, direction), "template"

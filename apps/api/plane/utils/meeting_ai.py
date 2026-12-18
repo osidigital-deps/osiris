@@ -11,9 +11,8 @@ Whisper transcription supports:
 
 Summarization & action-item extraction supports:
   1. Anthropic Claude API (ANTHROPIC_API_KEY)
-  2. Amazon Bedrock Converse API (Claude Sonnet 4.5 / Amazon Nova via EC2 IAM role, zero API keys needed)
-  3. OpenAI Chat Completions fallback (OPENAI_API_KEY)
-  4. Smart deterministic fallback when no LLM provider is reachable, so the workflow never blocks.
+  2. OpenAI Chat Completions fallback (OPENAI_API_KEY)
+  3. Smart deterministic fallback when no LLM API key is configured, so the workflow never blocks.
 """
 
 # Python imports
@@ -29,12 +28,8 @@ from html import escape
 logger = logging.getLogger("plane.api")
 
 DEFAULT_ANTHROPIC_MODEL = os.environ.get("MEETING_SUMMARY_MODEL", "claude-opus-5-5")
+FALLBACK_ANTHROPIC_MODEL = "claude-sonnet-4-5-20250929"
 DEFAULT_WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "whisper-1")
-DEFAULT_BEDROCK_MODELS = (
-    "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "apac.anthropic.claude-sonnet-4-20250514-v1:0",
-    "apac.amazon.nova-pro-v1:0",
-)
 VALID_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
 
 
@@ -60,17 +55,10 @@ def whisper_available() -> bool:
     return bool(api_key or base_url)
 
 
-def _bedrock_enabled() -> bool:
-    if (os.environ.get("DISABLE_BEDROCK_AI") or "").strip().lower() in ("1", "true", "yes"):
-        return False
-    return bool((os.environ.get("AWS_REGION") or os.environ.get("BEDROCK_REGION") or "").strip())
-
-
 def ai_summary_available() -> bool:
     return bool(
         (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
         or (os.environ.get("OPENAI_API_KEY") or "").strip()
-        or _bedrock_enabled()
     )
 
 
@@ -401,63 +389,57 @@ ANALYSIS_SCHEMA = {
 }
 
 
-def _analyze_via_bedrock(user_payload: str) -> tuple[dict, str] | None:
-    """Call Claude Sonnet 4.5 / Amazon Nova on AWS Bedrock via Converse forced tool-use for guaranteed JSON."""
-    if not _bedrock_enabled():
-        return None
-    region = (os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "ap-south-1").strip()
-    custom_model = (os.environ.get("BEDROCK_MEETING_MODEL") or "").strip()
-    models = ([custom_model] if custom_model else []) + [m for m in DEFAULT_BEDROCK_MODELS if m != custom_model]
+def _analyze_via_anthropic(user_payload: str, api_key: str) -> tuple[dict, str] | None:
+    """Call Anthropic Claude API directly with ANTHROPIC_API_KEY (structured JSON output + tool-use fallback)."""
+    import anthropic
 
+    model = (
+        os.environ.get("MEETING_SUMMARY_MODEL")
+        or os.environ.get("ANTHROPIC_MODEL")
+        or DEFAULT_ANTHROPIC_MODEL
+    ).strip()
+    client = anthropic.Anthropic(api_key=api_key, timeout=90.0)
+
+    # 1. Structured JSON schema output (matches timesheet_summary.py with anthropic>=2.x)
     try:
-        import boto3
-        from botocore.config import Config
-
-        client = boto3.client(
-            "bedrock-runtime",
-            region_name=region,
-            config=Config(read_timeout=90, connect_timeout=10, retries={"max_attempts": 2}),
+        response = client.beta.messages.create(
+            model=model,
+            max_tokens=8000,
+            system=MEETING_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_payload}],
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ANALYSIS_SCHEMA}},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
         )
+        text = next((block.text for block in response.content if getattr(block, "type", "") == "text"), "")
+        if text:
+            return json.loads(text), getattr(response, "model", model)
     except Exception as exc:
-        logger.warning("bedrock client init failed: %s", exc)
-        return None
+        logger.warning("meeting summary via Anthropic beta structured output (%s) failed: %s", model, exc)
 
-    tool_config = {
-        "tools": [
-            {
-                "toolSpec": {
+    # 2. Standard Anthropic Messages API with forced tool-use
+    tool_model = model if model != DEFAULT_ANTHROPIC_MODEL else FALLBACK_ANTHROPIC_MODEL
+    try:
+        response = client.messages.create(
+            model=tool_model,
+            max_tokens=8000,
+            system=MEETING_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_payload}],
+            tools=[
+                {
                     "name": "record_meeting_analysis",
                     "description": "Record the structured meeting summary, key decisions, topics, and Plane ticket action items.",
-                    "inputSchema": {"json": ANALYSIS_SCHEMA},
+                    "input_schema": ANALYSIS_SCHEMA,
                 }
-            }
-        ],
-        "toolChoice": {"tool": {"name": "record_meeting_analysis"}},
-    }
+            ],
+            tool_choice={"type": "tool", "name": "record_meeting_analysis"},
+        )
+        for block in response.content:
+            if getattr(block, "type", "") == "tool_use" and isinstance(getattr(block, "input", None), dict):
+                return block.input, getattr(response, "model", tool_model)
+    except Exception as exc:
+        logger.warning("meeting summary via Anthropic messages tool-use (%s) failed: %s", tool_model, exc)
 
-    for model_id in models:
-        try:
-            response = client.converse(
-                modelId=model_id,
-                system=[{"text": MEETING_SYSTEM_PROMPT}],
-                messages=[{"role": "user", "content": [{"text": user_payload}]}],
-                toolConfig=tool_config,
-                inferenceConfig={"maxTokens": 4096, "temperature": 0.2},
-            )
-            content_blocks = response.get("output", {}).get("message", {}).get("content", [])
-            for block in content_blocks:
-                if "toolUse" in block and isinstance(block["toolUse"].get("input"), dict):
-                    short_label = model_id.split(".")[-1].split("-202")[0]
-                    return block["toolUse"]["input"], f"bedrock:{short_label}"
-            # Fallback if a model returned raw JSON text
-            for block in content_blocks:
-                raw_text = (block.get("text") or "").strip()
-                if raw_text.startswith("{"):
-                    short_label = model_id.split(".")[-1].split("-202")[0]
-                    return json.loads(raw_text), f"bedrock:{short_label}"
-        except Exception as exc:
-            logger.warning("meeting summary via Bedrock (%s) failed: %s", model_id, exc)
-            continue
     return None
 
 
@@ -467,7 +449,7 @@ def analyze_meeting_transcript(
     members: list[dict],
     default_project_id: str | None = None,
 ) -> tuple[dict, str]:
-    """Analyze transcript with Claude (Anthropic API -> AWS Bedrock -> OpenAI -> smart fallback)."""
+    """Analyze transcript with Claude (Anthropic API -> OpenAI fallback -> smart heuristic fallback)."""
     cleaned = (transcript or "").strip()
     if not cleaned:
         return _heuristic_fallback(title, cleaned, members, default_project_id), ""
@@ -483,37 +465,18 @@ def analyze_meeting_transcript(
         ensure_ascii=False,
     )
 
-    # 1. Direct Anthropic API (if ANTHROPIC_API_KEY is configured)
+    # 1. Direct Anthropic API (ANTHROPIC_API_KEY)
     anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if anthropic_key:
         try:
-            import anthropic
-
-            client = anthropic.Anthropic(api_key=anthropic_key, timeout=90.0)
-            response = client.beta.messages.create(
-                model=DEFAULT_ANTHROPIC_MODEL,
-                max_tokens=8000,
-                system=MEETING_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": user_payload}],
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": ANALYSIS_SCHEMA}},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
-            text = next((block.text for block in response.content if block.type == "text"), "")
-            parsed = json.loads(text)
-            return _normalize_analysis(parsed, title, members, default_project_id), getattr(
-                response, "model", DEFAULT_ANTHROPIC_MODEL
-            )
+            anthropic_res = _analyze_via_anthropic(user_payload, anthropic_key)
+            if anthropic_res is not None:
+                parsed, model_label = anthropic_res
+                return _normalize_analysis(parsed, title, members, default_project_id), model_label
         except Exception as exc:
             logger.warning("meeting summary via Anthropic failed, trying next provider: %s", exc)
 
-    # 2. Amazon Bedrock Claude Sonnet 4.5 / Nova via EC2 IAM role (zero API keys needed on AWS!)
-    bedrock_res = _analyze_via_bedrock(user_payload)
-    if bedrock_res is not None:
-        parsed, model_label = bedrock_res
-        return _normalize_analysis(parsed, title, members, default_project_id), model_label
-
-    # 3. OpenAI API fallback (if OPENAI_API_KEY is configured)
+    # 2. OpenAI API fallback (if OPENAI_API_KEY is configured)
     openai_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
     if openai_key:
         try:

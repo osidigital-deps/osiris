@@ -1010,7 +1010,7 @@ class BoardTicketsEndpoint(BaseAPIView):
 
 
 class BoardGenerateArchitectureEndpoint(BaseAPIView):
-    """Generate a multi-tier cloud/system architecture diagram from a natural-language prompt via Claude/Bedrock."""
+    """Generate a multi-tier cloud/system architecture diagram from a natural-language prompt via Anthropic Claude API."""
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
