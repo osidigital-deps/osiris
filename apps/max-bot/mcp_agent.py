@@ -69,6 +69,7 @@ How you work:
      `{base}/{workspace_slug}/browse/<PROJECT_IDENTIFIER>-<SEQUENCE_ID>/`
      (e.g., `[{base}/{workspace_slug}/browse/DEPRE-532/]`).
    - Include clickable links for boards (`{base}/{workspace_slug}/boards/<BOARD_ID>/`) and meetings (`{base}/{workspace_slug}/meetings/<MEETING_ID>/`) when relevant.
+   - **Be fast & efficient with Plane MCP tool calls:** Batch independent reads in parallel (e.g., call `member(action="me")`, `project(action="list")`, and `get_pql_reference(detail="brief")` together). Keep `per_page <= 100`. Never retry the same failing call with identical arguments.
    - Never use em dashes (use standard hyphens, colons, or commas instead).
    - **Per-user permissions:** Every Plane MCP tool call runs strictly under the requester's own Osiris account and permissions (verified from their Teams email). If Plane returns 401 ("No active Osiris account") or 403 ("Forbidden / no access"), explain politely and clearly that they don't have permission for that project or action in Osiris rather than retrying or working around it.
    - If a request is genuinely ambiguous and could cause destructive changes (like deleting tickets), ask a brief clarifying question before deleting anything. Creating or updating tickets requested by the user should be done immediately without unnecessary confirmation prompts."""
@@ -233,8 +234,9 @@ def _call_anthropic_with_fallback(
             "max_tokens": 2048,
             "system": system_prompt,
             "messages": messages,
-            "tools": tools,
         }
+        if tools:
+            kwargs["tools"] = tools
         if effort in ("low", "medium", "high"):
             kwargs["output_config"] = {"effort": effort}
         try:
@@ -261,7 +263,7 @@ async def run_max_agent_async(
     sender_email: str = "",
     conversation_type: str = "",
     workspace_slug: str = "",
-    max_tool_rounds: int = 10,
+    max_tool_rounds: int | None = None,
 ) -> dict[str, Any]:
     """Run Max's Anthropic Claude + Plane MCP agentic loop and return {reply, model, tool_calls}."""
     # Resolve per-user Plane credential FIRST so missing/invalid email fails fast before calling Claude
@@ -310,6 +312,7 @@ async def run_max_agent_async(
     model_used = preferred_model
     allowed = _allowed_tool_names()
 
+    rounds_limit = max_tool_rounds or int(os.environ.get("MAX_TOOL_ROUNDS") or "20")
     async with _open_plane_mcp_client(plane_api_credential=plane_api_credential, workspace_slug=slug) as mcp_client:
         raw_tools = await mcp_client.list_tools()
         anthropic_tools = [
@@ -318,7 +321,7 @@ async def run_max_agent_async(
             if (allowed is None or t.name in allowed)
         ]
 
-        for _round in range(max_tool_rounds):
+        for _round in range(rounds_limit):
             resp, model_used = _call_anthropic_with_fallback(
                 client=anthropic_client,
                 model_candidates=model_candidates,
@@ -391,8 +394,29 @@ async def run_max_agent_async(
 
             messages.append({"role": "user", "content": tool_results_blocks})
 
+        # If all tool rounds were used, do one final tool-free synthesis turn so the user always gets a real answer
+        messages.append(
+            {
+                "role": "user",
+                "content": "Stop calling tools now and give the user a clear, concise answer based on everything you already gathered above (mentioning clearly if any project or list wasn't checked yet).",
+            }
+        )
+        final_resp, model_used = _call_anthropic_with_fallback(
+            client=anthropic_client,
+            model_candidates=model_candidates,
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=[],
+            effort="low",
+        )
+        final_text = "\n".join(
+            block.text.strip()
+            for block in final_resp.content
+            if getattr(block, "type", "") == "text" and block.text.strip()
+        ).strip()
+
     return {
-        "reply": "I ran several steps in Osiris and hit the tool-call limit. Please ask a follow-up if anything still needs to be updated.",
+        "reply": final_text or "I checked Osiris across multiple steps; let me know which specific project you'd like me to focus on.",
         "model": model_used,
         "tool_calls": tool_calls_log,
     }
