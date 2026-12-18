@@ -27,8 +27,8 @@ from html import escape
 
 logger = logging.getLogger("plane.api")
 
-DEFAULT_ANTHROPIC_MODEL = os.environ.get("MEETING_SUMMARY_MODEL", "claude-opus-5-5")
-FALLBACK_ANTHROPIC_MODEL = "claude-sonnet-4-5-20250929"
+DEFAULT_ANTHROPIC_MODEL = os.environ.get("MEETING_SUMMARY_MODEL", "claude-sonnet-5-5")
+FALLBACK_ANTHROPIC_MODEL = "claude-sonnet-4-6"
 DEFAULT_WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "whisper-1")
 VALID_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
 
@@ -407,7 +407,7 @@ def _analyze_via_anthropic(user_payload: str, api_key: str) -> tuple[dict, str] 
             max_tokens=8000,
             system=MEETING_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user_payload}],
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ANALYSIS_SCHEMA}},
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": ANALYSIS_SCHEMA}},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )

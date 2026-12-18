@@ -21,8 +21,9 @@ from typing import Any
 
 logger = logging.getLogger("max_bot.mcp_agent")
 
-DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
-FALLBACK_CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+FALLBACK_CLAUDE_MODEL = "claude-sonnet-4-6"
+DEFAULT_CLAUDE_EFFORT = "medium"
 DEFAULT_ALLOWED_MCP_TOOLS = (
     "workspace",
     "project",
@@ -223,19 +224,30 @@ def _call_anthropic_with_fallback(
     system_prompt: str,
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
+    effort: str = DEFAULT_CLAUDE_EFFORT,
 ) -> tuple[Any, str]:
     last_exc: Exception | None = None
     for model in model_candidates:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 2048,
+            "system": system_prompt,
+            "messages": messages,
+            "tools": tools,
+        }
+        if effort in ("low", "medium", "high"):
+            kwargs["output_config"] = {"effort": effort}
         try:
-            resp = client.messages.create(
-                model=model,
-                max_tokens=2048,
-                system=system_prompt,
-                messages=messages,
-                tools=tools,
-            )
+            resp = client.messages.create(**kwargs)
             return resp, getattr(resp, "model", model)
         except Exception as exc:
+            if "output_config" in kwargs and "output_config" in str(exc).lower():
+                kwargs.pop("output_config", None)
+                try:
+                    resp = client.messages.create(**kwargs)
+                    return resp, getattr(resp, "model", model)
+                except Exception as exc2:
+                    exc = exc2
             logger.warning("Anthropic model %s failed: %s", model, exc)
             last_exc = exc
             continue
@@ -263,8 +275,9 @@ async def run_max_agent_async(
     slug = (workspace_slug or os.environ.get("PLANE_WORKSPACE_SLUG") or "de-presales").strip()
 
     preferred_model = (os.environ.get("MAX_CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL).strip()
+    effort = (os.environ.get("MAX_CLAUDE_EFFORT") or DEFAULT_CLAUDE_EFFORT).strip().lower()
     model_candidates = [preferred_model]
-    for fallback in (DEFAULT_CLAUDE_MODEL, FALLBACK_CLAUDE_MODEL, "claude-sonnet-4-20250514"):
+    for fallback in (DEFAULT_CLAUDE_MODEL, FALLBACK_CLAUDE_MODEL, "claude-sonnet-5"):
         if fallback not in model_candidates:
             model_candidates.append(fallback)
 
@@ -312,6 +325,7 @@ async def run_max_agent_async(
                 system_prompt=system_prompt,
                 messages=messages,
                 tools=anthropic_tools,
+                effort=effort,
             )
 
             # Serialize assistant content blocks cleanly for the next turn

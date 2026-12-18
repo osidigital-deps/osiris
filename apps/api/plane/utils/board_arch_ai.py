@@ -481,8 +481,8 @@ FRAME_PALETTE = [
     ("rgba(240, 253, 250, 0.58)", "#2DD4BF"),
 ]
 
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
-FALLBACK_ANTHROPIC_MODEL = "claude-sonnet-4-5-20250929"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
+FALLBACK_ANTHROPIC_MODEL = "claude-sonnet-4-6"
 
 ARCH_SYSTEM_PROMPT = f"""You are a principal cloud solutions architect designing crisp, executive-grade system architecture diagrams (like Eraser.io and Lucidchart).
 
@@ -864,7 +864,7 @@ def _generate_via_anthropic(user_content: str, api_key: str) -> tuple[dict, str]
             max_tokens=4096,
             system=ARCH_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user_content}],
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ARCH_SCHEMA}},
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": ARCH_SCHEMA}},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )
