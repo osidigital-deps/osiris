@@ -239,21 +239,29 @@ def test_daily_digest_enable_disable_and_scheduled_event(monkeypatch):
     monkeypatch.setattr(
         daily_digest,
         "send_teams_activity",
-        lambda **kwargs: proactive_posts.append(kwargs["payload"]["text"]),
+        lambda **kwargs: proactive_posts.append(kwargs["payload"]),
     )
 
     ev_res = lambda_handler.handler({"_max_digest_slot": "morning"})
     assert ev_res["subscriptions_processed"] == 1
     assert ev_res["results"][0]["posted"] is True
     assert len(proactive_posts) == 1
-    post = proactive_posts[0]
-    assert "9:00 AM Deadline Check-in" in post
-    assert "**Srikanth Doddi (2)**" in post
-    assert "**Unassigned (1)**" in post
-    assert post.index("**Srikanth Doddi (2)**") < post.index("**Unassigned (1)**")
-    assert post.index("DEPRE-532") < post.index("DEPRE-295")
-    assert "Lead: Ravichandra Ramana" in post
-    assert "2d overdue" in post
+    payload = proactive_posts[0]
+    assert "9:00 AM Deadline Check-in" in payload["summary"]
+    att = payload["attachments"][0]
+    assert att["contentType"] == "application/vnd.microsoft.card.adaptive"
+    card_json = json.dumps(att["content"])
+    assert '"width": "Full"' in card_json
+    assert "Srikanth Doddi (2)" in card_json
+    assert "Unassigned (1)" in card_json
+    assert card_json.index("Srikanth Doddi (2)") < card_json.index("Unassigned (1)")
+    assert card_json.index("DEPRE-532") < card_json.index("DEPRE-295")
+    assert '"color": "Attention"' in card_json
+    assert '"color": "Warning"' in card_json
+    assert '"color": "Accent"' in card_json
+    assert "Lead: Ravichandra Ramana" in card_json
+    assert "2d overdue" in card_json
+    assert "\u2014" not in card_json
 
     # Disable daily digest
     disable_msg = {**enable_msg, "id": "m-dis", "text": "<at>Max</at> disable daily digest"}

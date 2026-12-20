@@ -26,7 +26,13 @@ from context_store import (
     save_digest_subscription,
     save_weekly_digest_subscription,
 )
-from daily_digest import fetch_due_work_items, format_digest_markdown, run_scheduled_digests
+from daily_digest import (
+    fetch_due_work_items,
+    format_digest_adaptive_card,
+    format_digest_markdown,
+    format_digest_summary,
+    run_scheduled_digests,
+)
 from m365_connector import is_m365_configured, is_m365_owner
 from mcp_agent import run_max_agent
 from presales_digest import generate_presales_weekly_digest, run_scheduled_weekly_digests
@@ -35,6 +41,7 @@ from teams_auth import (
     extract_quoted_context,
     fetch_recent_graph_messages,
     get_teams_member_email,
+    send_teams_card_reply,
     send_teams_reply,
     send_typing_indicator,
     strip_html,
@@ -311,6 +318,17 @@ def _maybe_handle_digest_command(
     if re.search(r"\b(digest\s+now|run\s+(?:daily\s+)?digest|send\s+(?:daily\s+)?digest)\b", lower):
         try:
             digest = fetch_due_work_items(owner_email=sender_email)
+            card = format_digest_adaptive_card(digest, slot="manual")
+            if len(json.dumps(card).encode("utf-8")) <= 26000:
+                send_teams_card_reply(
+                    activity,
+                    card,
+                    format_digest_summary(digest, slot="manual"),
+                    app_id,
+                    app_password,
+                    tenant_id,
+                )
+                return True
             reply = format_digest_markdown(digest, slot="manual")
         except Exception as exc:
             reply = f"Sorry, I couldn't build the deadline digest right now: `{exc}`"

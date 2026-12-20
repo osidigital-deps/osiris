@@ -8,6 +8,7 @@ using server-side PQL with zero LLM token cost and posts a clean, clickable Team
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import os
 import time
@@ -211,6 +212,346 @@ def fetch_due_work_items(
     }
 
 
+def _group_digest_by_assignee(digest: dict[str, Any]) -> list[tuple[str, list[tuple[int, dict[str, Any]]]]]:
+    """Group due_today (0), overdue (1), and due_tomorrow (2) items by assignee, with Unassigned last."""
+    tagged_items: list[tuple[int, dict[str, Any]]] = []
+    for it in digest["due_today"]:
+        tagged_items.append((0, it))
+    for it in digest["overdue"]:
+        tagged_items.append((1, it))
+    for it in digest["due_tomorrow"]:
+        tagged_items.append((2, it))
+
+    grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for bucket, item in tagged_items:
+        raw_assignees = item.get("assignees")
+        if isinstance(raw_assignees, list):
+            names = [str(n).strip() for n in raw_assignees if str(n).strip()]
+        else:
+            owner_str = str(item.get("owner") or "").strip()
+            if not owner_str or owner_str.lower() == "unassigned" or owner_str.endswith("(Lead)"):
+                names = []
+            else:
+                names = [p.strip() for p in owner_str.split(",") if p.strip()]
+        if not names:
+            names = ["Unassigned"]
+        for person in names:
+            grouped.setdefault(person, []).append((bucket, item))
+
+    def _assignee_sort_key(pair: tuple[str, list[tuple[int, dict[str, Any]]]]) -> tuple[int, int, int, str]:
+        person, entries = pair
+        is_unassigned = 1 if person == "Unassigned" else 0
+        best_prio = min(PRIORITY_RANK.get(str(e[1].get("priority") or "none").lower(), 5) for e in entries)
+        return (is_unassigned, -len(entries), best_prio, person.lower())
+
+    ordered: list[tuple[str, list[tuple[int, dict[str, Any]]]]] = []
+    for person, entries in sorted(grouped.items(), key=_assignee_sort_key):
+        entries.sort(
+            key=lambda pair: (
+                pair[0],
+                PRIORITY_RANK.get(str(pair[1].get("priority") or "none").lower(), 5),
+                -int(pair[1].get("days_overdue") or 0),
+                str(pair[1].get("key") or ""),
+            )
+        )
+        ordered.append((person, entries))
+    return ordered
+
+
+def _digest_header_text(today: dt.date, slot: str) -> tuple[str, str]:
+    """Return (title, subtitle) for the deadline digest."""
+    date_lbl = today.strftime("%a, %b %d")
+    if slot == "morning":
+        return f"Osiris 9:00 AM Deadline Check-in ({date_lbl})", "Good morning team! Open tickets grouped by assignee."
+    if slot == "afternoon":
+        return f"Osiris 4:00 PM Deadline Update ({date_lbl})", "Afternoon check-in! Open tickets grouped by assignee."
+    return f"Osiris Deadline Digest ({date_lbl})", "Open tickets grouped by assignee."
+
+
+def format_digest_adaptive_card(
+    digest: dict[str, Any],
+    slot: str = "morning",
+    max_per_section: int = 12,
+) -> dict[str, Any]:
+    """Render a full-width Microsoft Teams Adaptive Card (1.4) with semantic color highlights.
+
+    Color palette (adapts automatically to Teams Dark & Light themes):
+    - Attention (Red): Overdue tickets, URGENT priority, and Unassigned heading
+    - Warning (Amber): Due Today tickets and High priority
+    - Accent (Blue): Due Tomorrow tickets and clickable ticket links
+    - Good (Green): All-clear status when nothing is due
+    """
+    today: dt.date = digest["today"]
+    overdue = digest["overdue"]
+    due_today = digest["due_today"]
+    due_tomorrow = digest["due_tomorrow"]
+    total = len(overdue) + len(due_today) + len(due_tomorrow)
+    title, subtitle = _digest_header_text(today, slot)
+
+    body: list[dict[str, Any]] = [
+        {
+            "type": "Container",
+            "style": "emphasis",
+            "bleed": True,
+            "items": [
+                {
+                    "type": "TextBlock",
+                    "text": title,
+                    "weight": "Bolder",
+                    "size": "Large",
+                    "wrap": True,
+                },
+                {
+                    "type": "TextBlock",
+                    "text": subtitle,
+                    "isSubtle": True,
+                    "spacing": "None",
+                    "size": "Small",
+                    "wrap": True,
+                },
+            ],
+        }
+    ]
+
+    if total == 0:
+        body.append(
+            {
+                "type": "Container",
+                "style": "good",
+                "spacing": "Medium",
+                "items": [
+                    {
+                        "type": "TextBlock",
+                        "text": "All clear! No open tickets are overdue, due today, or due tomorrow.",
+                        "color": "Good",
+                        "weight": "Bolder",
+                        "wrap": True,
+                    }
+                ],
+            }
+        )
+        return {
+            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "type": "AdaptiveCard",
+            "version": "1.4",
+            "msteams": {"width": "Full"},
+            "body": body,
+        }
+
+    # 3-column colored KPI strip
+    def _kpi_col(count: int, label: str, active_style: str, active_color: str) -> dict[str, Any]:
+        is_active = count > 0
+        return {
+            "type": "Column",
+            "width": "stretch",
+            "style": active_style if is_active else "default",
+            "padding": "Small",
+            "items": [
+                {
+                    "type": "TextBlock",
+                    "text": str(count),
+                    "size": "ExtraLarge",
+                    "weight": "Bolder",
+                    "color": active_color if is_active else "Default",
+                    "horizontalAlignment": "Center",
+                    "spacing": "None",
+                },
+                {
+                    "type": "TextBlock",
+                    "text": label,
+                    "size": "Small",
+                    "weight": "Bolder" if is_active else "Default",
+                    "color": active_color if is_active else "Default",
+                    "isSubtle": not is_active,
+                    "horizontalAlignment": "Center",
+                    "spacing": "None",
+                },
+            ],
+        }
+
+    body.append(
+        {
+            "type": "ColumnSet",
+            "spacing": "Medium",
+            "columns": [
+                _kpi_col(len(overdue), "Overdue", "attention", "Attention"),
+                _kpi_col(len(due_today), "Due Today", "warning", "Warning"),
+                _kpi_col(len(due_tomorrow), "Due Tomorrow", "accent", "Accent"),
+            ],
+        }
+    )
+
+    # Assignee groups
+    for person, entries in _group_digest_by_assignee(digest):
+        ov_cnt = sum(1 for b, _ in entries if b == 1)
+        td_cnt = sum(1 for b, _ in entries if b == 0)
+        tm_cnt = sum(1 for b, _ in entries if b == 2)
+
+        badge_runs: list[dict[str, Any]] = []
+        if td_cnt:
+            badge_runs.append({"type": "TextRun", "text": f"{td_cnt} due today", "color": "Warning", "weight": "Bolder", "size": "Small"})
+        if ov_cnt:
+            if badge_runs:
+                badge_runs.append({"type": "TextRun", "text": "  |  ", "isSubtle": True, "size": "Small"})
+            badge_runs.append({"type": "TextRun", "text": f"{ov_cnt} overdue", "color": "Attention", "weight": "Bolder", "size": "Small"})
+        if tm_cnt:
+            if badge_runs:
+                badge_runs.append({"type": "TextRun", "text": "  |  ", "isSubtle": True, "size": "Small"})
+            badge_runs.append({"type": "TextRun", "text": f"{tm_cnt} due tomorrow", "color": "Accent", "weight": "Bolder", "size": "Small"})
+
+        group_items: list[dict[str, Any]] = [
+            {
+                "type": "ColumnSet",
+                "columns": [
+                    {
+                        "type": "Column",
+                        "width": "stretch",
+                        "items": [
+                            {
+                                "type": "TextBlock",
+                                "text": f"{person} ({len(entries)})",
+                                "weight": "Bolder",
+                                "size": "Medium",
+                                "color": "Attention" if person == "Unassigned" else "Default",
+                                "wrap": True,
+                            }
+                        ],
+                    },
+                    {
+                        "type": "Column",
+                        "width": "auto",
+                        "verticalContentAlignment": "Center",
+                        "items": [
+                            {
+                                "type": "RichTextBlock",
+                                "horizontalAlignment": "Right",
+                                "inlines": badge_runs,
+                            }
+                        ],
+                    },
+                ],
+            }
+        ]
+
+        for bucket, item in entries[:max_per_section]:
+            left_inlines: list[dict[str, Any]] = [
+                {
+                    "type": "TextRun",
+                    "text": item["key"],
+                    "weight": "Bolder",
+                    "color": "Accent",
+                    "selectAction": {"type": "Action.OpenUrl", "url": item["url"]},
+                },
+                {"type": "TextRun", "text": f"  {item['name']}"},
+            ]
+
+            prio_key = str(item.get("priority") or "none").lower()
+            if prio_key == "urgent":
+                left_inlines.append({"type": "TextRun", "text": "  [URGENT]", "color": "Attention", "weight": "Bolder"})
+            elif prio_key == "high":
+                left_inlines.append({"type": "TextRun", "text": "  [High]", "color": "Warning", "weight": "Bolder"})
+
+            if person == "Unassigned":
+                lead_name = str(item.get("lead") or "").strip()
+                if not lead_name and str(item.get("owner") or "").endswith("(Lead)"):
+                    lead_name = str(item["owner"]).replace("(Lead)", "").strip()
+                if lead_name:
+                    left_inlines.append({"type": "TextRun", "text": f"  (Lead: {lead_name})", "isSubtle": True, "italic": True})
+
+            due_str = item["due_date"].strftime("%b %d")
+            if bucket == 0:
+                right_inlines = [
+                    {"type": "TextRun", "text": "Due Today", "color": "Warning", "weight": "Bolder", "size": "Small"},
+                    {"type": "TextRun", "text": f" ({due_str})", "isSubtle": True, "size": "Small"},
+                ]
+            elif bucket == 1:
+                right_inlines = [
+                    {"type": "TextRun", "text": f"{item['days_overdue']}d overdue", "color": "Attention", "weight": "Bolder", "size": "Small"},
+                    {"type": "TextRun", "text": f" (due {due_str})", "isSubtle": True, "size": "Small"},
+                ]
+            else:
+                right_inlines = [
+                    {"type": "TextRun", "text": "Due Tomorrow", "color": "Accent", "weight": "Bolder", "size": "Small"},
+                    {"type": "TextRun", "text": f" ({due_str})", "isSubtle": True, "size": "Small"},
+                ]
+
+            group_items.append(
+                {
+                    "type": "ColumnSet",
+                    "spacing": "Small",
+                    "columns": [
+                        {
+                            "type": "Column",
+                            "width": "stretch",
+                            "items": [{"type": "RichTextBlock", "inlines": left_inlines}],
+                        },
+                        {
+                            "type": "Column",
+                            "width": "auto",
+                            "verticalContentAlignment": "Center",
+                            "items": [
+                                {
+                                    "type": "RichTextBlock",
+                                    "horizontalAlignment": "Right",
+                                    "inlines": right_inlines,
+                                }
+                            ],
+                        },
+                    ],
+                }
+            )
+
+        if len(entries) > max_per_section:
+            group_items.append(
+                {
+                    "type": "TextBlock",
+                    "text": f"...and {len(entries) - max_per_section} more in Osiris",
+                    "isSubtle": True,
+                    "italic": True,
+                    "size": "Small",
+                    "spacing": "Small",
+                }
+            )
+
+        body.append(
+            {
+                "type": "Container",
+                "separator": True,
+                "spacing": "Medium",
+                "items": group_items,
+            }
+        )
+
+    body.append(
+        {
+            "type": "TextBlock",
+            "text": "Reply with @Max update <TICKET-ID> ... or @Max create a ticket for this to take action right here.",
+            "separator": True,
+            "spacing": "Medium",
+            "isSubtle": True,
+            "size": "Small",
+            "wrap": True,
+        }
+    )
+
+    return {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.4",
+        "msteams": {"width": "Full"},
+        "body": body,
+    }
+
+
+def format_digest_summary(digest: dict[str, Any], slot: str = "morning") -> str:
+    """Compact one-line summary used for Teams notifications and sidebar previews."""
+    title, _ = _digest_header_text(digest["today"], slot)
+    return (
+        f"{title}: {len(digest['overdue'])} overdue | "
+        f"{len(digest['due_today'])} due today | {len(digest['due_tomorrow'])} due tomorrow"
+    )
+
+
 def format_digest_markdown(
     digest: dict[str, Any],
     slot: str = "morning",
@@ -240,52 +581,13 @@ def format_digest_markdown(
 
     lines = [
         header,
+        "",
         f"**Summary:** {len(overdue)} overdue | {len(due_today)} due today | {len(due_tomorrow)} due tomorrow (grouped by assignee)",
         "",
     ]
 
     if group_by == "assignee":
-        # Bucket order inside each assignee: 0=Due Today, 1=Overdue, 2=Due Tomorrow
-        tagged_items: list[tuple[int, dict[str, Any]]] = []
-        for it in due_today:
-            tagged_items.append((0, it))
-        for it in overdue:
-            tagged_items.append((1, it))
-        for it in due_tomorrow:
-            tagged_items.append((2, it))
-
-        grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-        for bucket, item in tagged_items:
-            raw_assignees = item.get("assignees")
-            if isinstance(raw_assignees, list):
-                names = [str(n).strip() for n in raw_assignees if str(n).strip()]
-            else:
-                # Backwards compatibility for callers/tests passing only `owner`
-                owner_str = str(item.get("owner") or "").strip()
-                if not owner_str or owner_str.lower() == "unassigned" or owner_str.endswith("(Lead)"):
-                    names = []
-                else:
-                    names = [p.strip() for p in owner_str.split(",") if p.strip()]
-            if not names:
-                names = ["Unassigned"]
-            for person in names:
-                grouped.setdefault(person, []).append((bucket, item))
-
-        def _assignee_sort_key(pair: tuple[str, list[tuple[int, dict[str, Any]]]]) -> tuple[int, int, int, str]:
-            person, entries = pair
-            is_unassigned = 1 if person == "Unassigned" else 0
-            best_prio = min(PRIORITY_RANK.get(str(e[1].get("priority") or "none").lower(), 5) for e in entries)
-            return (is_unassigned, -len(entries), best_prio, person.lower())
-
-        for person, entries in sorted(grouped.items(), key=_assignee_sort_key):
-            entries.sort(
-                key=lambda pair: (
-                    pair[0],
-                    PRIORITY_RANK.get(str(pair[1].get("priority") or "none").lower(), 5),
-                    -int(pair[1].get("days_overdue") or 0),
-                    str(pair[1].get("key") or ""),
-                )
-            )
+        for person, entries in _group_digest_by_assignee(digest):
             lines.append(f"**{person} ({len(entries)})**")
             for bucket, item in entries[:max_per_section]:
                 prio_key = str(item.get("priority") or "none").lower()
@@ -364,6 +666,8 @@ def post_proactive_digest_to_subscription(
     )
     total = len(digest["overdue"]) + len(digest["due_today"]) + len(digest["due_tomorrow"])
     markdown = format_digest_markdown(digest, slot=slot)
+    card = format_digest_adaptive_card(digest, slot=slot)
+    summary = format_digest_summary(digest, slot=slot)
 
     if skip_if_empty and total == 0 and not dry_run:
         return {
@@ -374,16 +678,34 @@ def post_proactive_digest_to_subscription(
         }
 
     if not dry_run:
-        payload = {
-            "type": "message",
-            "textFormat": "markdown",
-            "text": markdown,
-            "from": {
-                "id": str(sub.get("bot_id") or f"28:{app_id}"),
-                "name": str(sub.get("bot_name") or "Max"),
-            },
-            "conversation": {"id": conv_id},
-        }
+        use_card = len(json.dumps(card).encode("utf-8")) <= 26000
+        if use_card:
+            payload: dict[str, Any] = {
+                "type": "message",
+                "summary": summary[:300],
+                "attachments": [
+                    {
+                        "contentType": "application/vnd.microsoft.card.adaptive",
+                        "content": card,
+                    }
+                ],
+                "from": {
+                    "id": str(sub.get("bot_id") or f"28:{app_id}"),
+                    "name": str(sub.get("bot_name") or "Max"),
+                },
+                "conversation": {"id": conv_id},
+            }
+        else:
+            payload = {
+                "type": "message",
+                "textFormat": "markdown",
+                "text": markdown,
+                "from": {
+                    "id": str(sub.get("bot_id") or f"28:{app_id}"),
+                    "name": str(sub.get("bot_name") or "Max"),
+                },
+                "conversation": {"id": conv_id},
+            }
         send_teams_activity(
             service_url=service_url,
             conversation_id=conv_id,
@@ -403,6 +725,7 @@ def post_proactive_digest_to_subscription(
             "due_tomorrow": len(digest["due_tomorrow"]),
         },
         "preview": markdown if dry_run else markdown[:300],
+        "card_size_bytes": len(json.dumps(card).encode("utf-8")),
     }
 
 

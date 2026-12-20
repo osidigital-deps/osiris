@@ -275,6 +275,43 @@ def send_teams_reply(
     )
 
 
+def send_teams_card_reply(
+    activity: dict[str, Any],
+    card: dict[str, Any],
+    summary: str,
+    app_id: str,
+    app_password: str,
+    tenant_id: str,
+) -> None:
+    """Reply to a Teams message with a full-width colored Adaptive Card."""
+    service_url = str(activity.get("serviceUrl") or "")
+    conv_id = str((activity.get("conversation") or {}).get("id") or "")
+    reply_to_id = str(activity.get("id") or "")
+    payload = {
+        "type": "message",
+        "summary": summary[:300],
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card,
+            }
+        ],
+        "from": activity.get("recipient"),
+        "recipient": activity.get("from"),
+        "conversation": activity.get("conversation"),
+        "replyToId": reply_to_id,
+    }
+    send_teams_activity(
+        service_url=service_url,
+        conversation_id=conv_id,
+        payload=payload,
+        app_id=app_id,
+        app_password=app_password,
+        tenant_id=tenant_id,
+        reply_to_id=reply_to_id,
+    )
+
+
 def strip_html(raw: str) -> str:
     if not raw:
         return ""
