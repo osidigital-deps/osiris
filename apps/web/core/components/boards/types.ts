@@ -29,6 +29,8 @@ export type TShapeKind =
   | "cylinder"
   | "parallelogram";
 
+export type TBoardVisibility = "private" | "public";
+
 export type TStrokeStyle = "solid" | "dashed" | "dotted";
 export type TTextAlign = "left" | "center" | "right";
 export type TAnchorSide = "top" | "right" | "bottom" | "left";
@@ -232,6 +234,10 @@ export interface IBoardSummary {
   project_name: string | null;
   project_identifier: string | null;
   is_starred: boolean;
+  is_public: boolean;
+  visibility: TBoardVisibility;
+  is_owner: boolean;
+  can_change_visibility?: boolean;
   thumbnail_summary: IBoardThumbnailSummary;
   created_at: string | null;
   updated_at: string | null;

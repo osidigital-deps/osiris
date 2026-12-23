@@ -112,6 +112,72 @@ class TestBoardAPI:
         assert Board.objects.filter(workspace=ws).count() == 1
 
     @pytest.mark.django_db
+    def test_board_private_vs_public_visibility(self, session_client, workspace_setup):
+        from rest_framework.test import APIClient
+        from plane.db.models import User
+
+        ws = workspace_setup["workspace"]
+        proj = workspace_setup["project"]
+
+        # Create a second regular workspace member (non-admin)
+        teammate = User.objects.create(
+            email="board-teammate@example.com",
+            username="board-teammate",
+            first_name="Teammate",
+            last_name="Member",
+            is_active=True,
+        )
+        WorkspaceMember.objects.create(workspace=ws, member=teammate, role=15, is_active=True)
+        teammate_client = APIClient()
+        teammate_client.force_authenticate(user=teammate)
+
+        list_url = reverse("workspace-boards", kwargs={"slug": ws.slug})
+
+        # 1. New boards default to Public
+        create_res = session_client.post(list_url, {"name": "Roadmap", "project_id": str(proj.id)}, format="json")
+        assert create_res.status_code == status.HTTP_201_CREATED
+        assert create_res.data["is_public"] is True
+        assert create_res.data["visibility"] == "public"
+        assert create_res.data["is_owner"] is True
+        public_board_id = create_res.data["id"]
+
+        # 2. Explicitly private board on create -> teammate cannot see or reach it
+        priv_create_res = session_client.post(
+            list_url, {"name": "Comp Review", "project_id": str(proj.id), "is_public": False}, format="json"
+        )
+        assert priv_create_res.status_code == status.HTTP_201_CREATED
+        assert priv_create_res.data["is_public"] is False
+        private_board_id = priv_create_res.data["id"]
+        detail_url = reverse("workspace-board-detail", kwargs={"slug": ws.slug, "pk": private_board_id})
+
+        tm_list_ids = {b["id"] for b in teammate_client.get(list_url).data}
+        assert public_board_id in tm_list_ids
+        assert private_board_id not in tm_list_ids
+        assert teammate_client.get(detail_url).status_code == status.HTTP_404_NOT_FOUND
+        assert teammate_client.patch(detail_url, {"name": "Hijack"}, format="json").status_code == status.HTTP_404_NOT_FOUND
+        assert teammate_client.delete(detail_url).status_code == status.HTTP_404_NOT_FOUND
+        assert (
+            teammate_client.patch(detail_url, {"is_public": True}, format="json").status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+
+        # 3. Owner makes it Public -> teammate can list/read/share-link it, but still cannot toggle visibility
+        pub_res = session_client.patch(detail_url, {"visibility": "public"}, format="json")
+        assert pub_res.status_code == status.HTTP_200_OK
+        assert pub_res.data["is_public"] is True
+        assert pub_res.data["can_change_visibility"] is True
+
+        tm_board = teammate_client.get(detail_url)
+        assert tm_board.status_code == status.HTTP_200_OK
+        assert tm_board.data["can_change_visibility"] is False
+        assert (
+            teammate_client.patch(detail_url, {"visibility": "private"}, format="json").status_code
+            == status.HTTP_403_FORBIDDEN
+        )
+        # A non-owner CAN delete a Public board - that part of today's behavior is unchanged.
+        assert teammate_client.delete(detail_url).status_code == status.HTTP_204_NO_CONTENT
+
+    @pytest.mark.django_db
     def test_board_ticket_quick_create_search_hydrate_and_update(self, session_client, workspace_setup):
         ws = workspace_setup["workspace"]
         proj = workspace_setup["project"]

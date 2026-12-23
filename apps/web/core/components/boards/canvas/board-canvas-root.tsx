@@ -17,6 +17,7 @@ import {
   Copy,
   Download,
   Frame,
+  Globe,
   Grid,
   HelpCircle,
   Image as ImageIcon,
@@ -165,6 +166,7 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
   const [titleDraft, setTitleDraft] = useState("");
   const [editingTitle, setEditingTitle] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving" | "dirty">("saved");
+  const [isUpdatingVisibility, setIsUpdatingVisibility] = useState(false);
 
   // Live hydrated Plane work items & embedded architecture boards
   const [linkedIssues, setLinkedIssues] = useState<Record<string, IBoardLinkedIssue>>({});
@@ -1862,6 +1864,30 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
     }
   };
 
+  const handleSetVisibility = async (nextPublic: boolean) => {
+    if (!board || isUpdatingVisibility || board.is_public === nextPublic) return;
+    setIsUpdatingVisibility(true);
+    try {
+      const updated = await boardService.updateBoard(workspaceSlug, boardId, { is_public: nextPublic });
+      setBoard({ ...board, is_public: updated.is_public, visibility: updated.visibility });
+      setToast({
+        type: TOAST_TYPE.SUCCESS,
+        title: nextPublic ? "Board is now Public" : "Board is now Private",
+        message: nextPublic ? "Everyone in this workspace can now see this board." : "Only you can see this board now.",
+      });
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not update board visibility" });
+    } finally {
+      setIsUpdatingVisibility(false);
+    }
+  };
+
+  const handleCopyLink = () => {
+    const url = `${window.location.origin}/${workspaceSlug}/boards/${boardId}`;
+    void navigator.clipboard.writeText(url);
+    setToast({ type: TOAST_TYPE.SUCCESS, title: "Link copied" });
+  };
+
   const handleExportSvg = () => {
     const svg = exportBoardToSvg(nodes, edges, linkedIssues);
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
@@ -2100,6 +2126,62 @@ export const BoardCanvasRoot = observer(function BoardCanvasRoot({ workspaceSlug
           )}
         >
           <Star className={cn("size-3.5", board?.is_starred && "fill-current")} />
+        </button>
+
+        <div className="bg-subtle mx-0.5 h-4 w-px" />
+
+        {board?.can_change_visibility ? (
+          <div className="text-xs inline-flex h-7 items-center rounded-lg border border-subtle bg-surface-2/60 p-0.5">
+            <button
+              type="button"
+              disabled={isUpdatingVisibility}
+              onClick={() => void handleSetVisibility(false)}
+              title="Private: only you can see this board"
+              className={cn(
+                "inline-flex h-full items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+                !board.is_public ? "shadow-xs bg-surface-1 text-primary" : "text-tertiary hover:text-primary"
+              )}
+            >
+              <Lock className="size-3" />
+              Private
+            </button>
+            <button
+              type="button"
+              disabled={isUpdatingVisibility}
+              onClick={() => void handleSetVisibility(true)}
+              title="Public: anyone in this workspace can see this board"
+              className={cn(
+                "inline-flex h-full items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+                board.is_public
+                  ? "shadow-xs bg-success-subtle text-success-primary"
+                  : "text-tertiary hover:text-primary"
+              )}
+            >
+              <Globe className="size-3" />
+              Public
+            </button>
+          </div>
+        ) : (
+          board && (
+            <span
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-subtle px-2 text-[11px] font-medium text-tertiary"
+              title={
+                board.is_public ? "Anyone in this workspace can see this board" : "Only the owner can see this board"
+              }
+            >
+              {board.is_public ? <Globe className="size-3" /> : <Lock className="size-3" />}
+              {board.is_public ? "Public" : "Private"}
+            </span>
+          )
+        )}
+
+        <button
+          type="button"
+          onClick={handleCopyLink}
+          title="Copy link to this board"
+          className="rounded-md p-1 text-tertiary hover:bg-surface-2 hover:text-primary"
+        >
+          <Copy className="size-3.5" />
         </button>
 
         <div className="bg-subtle mx-0.5 h-4 w-px" />

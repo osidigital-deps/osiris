@@ -38,6 +38,7 @@ from plane.db.models import (
     ProjectMember,
     State,
     Workspace,
+    WorkspaceMember,
 )
 
 MAX_NAME_LENGTH = 255
@@ -184,8 +185,12 @@ def _hydrate_linked_issues(workspace_slug, user, data):
     return linked, project_states
 
 
-def _hydrate_embedded_boards(workspace_slug, data, exclude_board_id=None):
-    """Hydrate referenced Boards / Architecture Diagrams embedded as `type: "embed"` nodes."""
+def _hydrate_embedded_boards(workspace_slug, data, user, exclude_board_id=None):
+    """Hydrate referenced Boards / Architecture Diagrams embedded as `type: "embed"` nodes.
+
+    Only resolves boards visible to `user`, so embedding can't be used to read a private board's
+    canvas content you don't otherwise have access to.
+    """
     if not isinstance(data, dict):
         return {}
     nodes = data.get("nodes") or []
@@ -207,7 +212,7 @@ def _hydrate_embedded_boards(workspace_slug, data, exclude_board_id=None):
         return {}
 
     embedded = {}
-    for ref in Board.objects.filter(workspace__slug=workspace_slug, pk__in=board_ids):
+    for ref in _visible_boards_qs(workspace_slug, user).filter(pk__in=board_ids):
         ref_data = ref.data if isinstance(ref.data, dict) else {}
         ref_nodes = [
             n for n in (ref_data.get("nodes") or []) if isinstance(n, dict) and n.get("type") != "embed"
@@ -225,9 +230,47 @@ def _hydrate_embedded_boards(workspace_slug, data, exclude_board_id=None):
     return embedded
 
 
-def _board_summary_json(board, user):
+def _visible_boards_qs(workspace_slug, user):
+    """Return boards in this workspace visible to `user`: all public boards plus the user's own private boards."""
+    return Board.objects.filter(workspace__slug=workspace_slug).filter(Q(is_public=True) | Q(created_by=user))
+
+
+def _is_workspace_admin(workspace_slug, user) -> bool:
+    return WorkspaceMember.objects.filter(
+        workspace__slug=workspace_slug,
+        member=user,
+        is_active=True,
+        role=ROLE.ADMIN.value,
+    ).exists()
+
+
+def _parse_is_public(data, default=None):
+    if "is_public" in data and data.get("is_public") is not None:
+        val = data.get("is_public")
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in ("true", "1", "yes", "public")
+    if "visibility" in data and data.get("visibility") is not None:
+        vis = str(data.get("visibility") or "").strip().lower()
+        if vis == "public":
+            return True
+        if vis == "private":
+            return False
+    return default
+
+
+def _get_visible_board_or_404(workspace_slug, user, pk):
+    """Fetch a board by pk, 404'ing if it doesn't exist OR is private and owned by someone else."""
+    return get_object_or_404(
+        _visible_boards_qs(workspace_slug, user).select_related("project", "created_by", "updated_by"),
+        pk=pk,
+    )
+
+
+def _board_summary_json(board, user, workspace_slug=None):
     starred_list = board.starred_by if isinstance(board.starred_by, list) else []
-    return {
+    is_owner = bool(board.created_by_id and str(board.created_by_id) == str(user.id))
+    payload = {
         "id": str(board.id),
         "name": board.name,
         "description": board.description,
@@ -237,6 +280,9 @@ def _board_summary_json(board, user):
         "project_name": board.project.name if board.project else None,
         "project_identifier": board.project.identifier if board.project else None,
         "is_starred": str(user.id) in starred_list,
+        "is_public": bool(board.is_public),
+        "visibility": "public" if board.is_public else "private",
+        "is_owner": is_owner,
         "thumbnail_summary": board.thumbnail_summary or _compute_thumbnail_summary(board.data),
         "created_at": board.created_at.isoformat() if board.created_at else None,
         "updated_at": board.updated_at.isoformat() if board.updated_at else None,
@@ -244,6 +290,9 @@ def _board_summary_json(board, user):
         "created_by_name": _user_display_name(board.created_by),
         "updated_by_name": _user_display_name(board.updated_by) or _user_display_name(board.created_by),
     }
+    if workspace_slug:
+        payload["can_change_visibility"] = is_owner or _is_workspace_admin(workspace_slug, user)
+    return payload
 
 
 def _resolve_optional_project(workspace_slug, project_id):
@@ -261,7 +310,7 @@ class BoardListCreateEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def get(self, request, slug):
         queryset = (
-            Board.objects.filter(workspace__slug=slug)
+            _visible_boards_qs(slug, request.user)
             .select_related("project", "created_by", "updated_by")
             .order_by("-updated_at")
         )
@@ -280,7 +329,7 @@ class BoardListCreateEndpoint(BaseAPIView):
         starred_only = request.query_params.get("starred") == "true"
         results = []
         for board in queryset:
-            serialized = _board_summary_json(board, request.user)
+            serialized = _board_summary_json(board, request.user, workspace_slug=slug)
             if starred_only and not serialized["is_starred"]:
                 continue
             results.append(serialized)
@@ -301,6 +350,7 @@ class BoardListCreateEndpoint(BaseAPIView):
         raw_data = request.data.get("data")
         data = raw_data if isinstance(raw_data, dict) else copy.deepcopy(DEFAULT_BOARD_DATA)
         summary = _compute_thumbnail_summary(data)
+        is_public = bool(_parse_is_public(request.data, default=True))
 
         board = Board.objects.create(
             workspace=workspace,
@@ -311,9 +361,10 @@ class BoardListCreateEndpoint(BaseAPIView):
             template_key=template_key,
             data=data,
             thumbnail_summary=summary,
+            is_public=is_public,
         )
         board = Board.objects.select_related("project", "created_by", "updated_by").get(pk=board.pk)
-        payload = _board_summary_json(board, request.user)
+        payload = _board_summary_json(board, request.user, workspace_slug=slug)
         payload["data"] = board.data
         linked_issues, project_states = _hydrate_linked_issues(slug, request.user, board.data)
         payload["linked_issues"] = linked_issues
@@ -324,26 +375,28 @@ class BoardListCreateEndpoint(BaseAPIView):
 class BoardDetailEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def get(self, request, slug, pk):
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
-        payload = _board_summary_json(board, request.user)
+        board = _get_visible_board_or_404(slug, request.user, pk)
+        payload = _board_summary_json(board, request.user, workspace_slug=slug)
         payload["data"] = board.data if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
         linked_issues, project_states = _hydrate_linked_issues(slug, request.user, payload["data"])
         payload["linked_issues"] = linked_issues
         payload["project_states"] = project_states
-        payload["embedded_boards"] = _hydrate_embedded_boards(slug, payload["data"], exclude_board_id=board.id)
+        payload["embedded_boards"] = _hydrate_embedded_boards(slug, payload["data"], request.user, exclude_board_id=board.id)
         return Response(payload, status=status.HTTP_200_OK)
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def patch(self, request, slug, pk):
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
+        board = _get_visible_board_or_404(slug, request.user, pk)
+        if "is_public" in request.data or "visibility" in request.data:
+            new_public = _parse_is_public(request.data, default=None)
+            if new_public is not None and new_public != board.is_public:
+                is_owner = bool(board.created_by_id and str(board.created_by_id) == str(request.user.id))
+                if not is_owner and not _is_workspace_admin(slug, request.user):
+                    return Response(
+                        {"error": "Only the board owner or a workspace admin can change visibility"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                board.is_public = new_public
         if "name" in request.data:
             cleaned_name = str(request.data.get("name") or "").strip()[:MAX_NAME_LENGTH]
             if cleaned_name:
@@ -375,17 +428,20 @@ class BoardDetailEndpoint(BaseAPIView):
 
         board.save()
         board = Board.objects.select_related("project", "created_by", "updated_by").get(pk=board.pk)
-        payload = _board_summary_json(board, request.user)
+        payload = _board_summary_json(board, request.user, workspace_slug=slug)
         if request.query_params.get("hydrate") == "true":
             linked_issues, project_states = _hydrate_linked_issues(slug, request.user, board.data)
             payload["linked_issues"] = linked_issues
             payload["project_states"] = project_states
-            payload["embedded_boards"] = _hydrate_embedded_boards(slug, board.data, exclude_board_id=board.id)
+            payload["embedded_boards"] = _hydrate_embedded_boards(slug, board.data, request.user, exclude_board_id=board.id)
         return Response(payload, status=status.HTTP_200_OK)
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def delete(self, request, slug, pk):
-        board = get_object_or_404(Board, workspace__slug=slug, pk=pk)
+        # Visibility-gated only: a private board you don't own 404s here just like everywhere
+        # else, but deletion itself is left at today's any-workspace-member behavior - tightening
+        # that further wasn't part of this request.
+        board = _get_visible_board_or_404(slug, request.user, pk)
         board.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -393,7 +449,7 @@ class BoardDetailEndpoint(BaseAPIView):
 class BoardDuplicateEndpoint(BaseAPIView):
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
-        source = get_object_or_404(Board, workspace__slug=slug, pk=pk)
+        source = _get_visible_board_or_404(slug, request.user, pk)
         copy_name = f"{source.name} (Copy)"[:MAX_NAME_LENGTH]
         duplicated = Board.objects.create(
             workspace=source.workspace,
@@ -402,11 +458,12 @@ class BoardDuplicateEndpoint(BaseAPIView):
             description=source.description,
             icon_color=source.icon_color,
             template_key=source.template_key,
+            is_public=source.is_public,
             data=copy.deepcopy(source.data or DEFAULT_BOARD_DATA),
             thumbnail_summary=copy.deepcopy(source.thumbnail_summary or {}),
         )
         duplicated = Board.objects.select_related("project", "created_by", "updated_by").get(pk=duplicated.pk)
-        return Response(_board_summary_json(duplicated, request.user), status=status.HTTP_201_CREATED)
+        return Response(_board_summary_json(duplicated, request.user, workspace_slug=slug), status=status.HTTP_201_CREATED)
 
 
 class BoardIssueSearchEndpoint(BaseAPIView):
@@ -715,11 +772,7 @@ class BoardElementsEndpoint(BaseAPIView):
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
+        board = _get_visible_board_or_404(slug, request.user, pk)
         data = copy.deepcopy(board.data) if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
         nodes = list(data.get("nodes") or [])
         edges = list(data.get("edges") or [])
@@ -783,13 +836,13 @@ class BoardElementsEndpoint(BaseAPIView):
         board.thumbnail_summary = _compute_thumbnail_summary(data)
         board.save()
 
-        payload = _board_summary_json(board, request.user)
+        payload = _board_summary_json(board, request.user, workspace_slug=slug)
         payload["added_nodes"] = added_nodes
         payload["added_edges"] = added_edges
         payload["data"] = board.data
         payload["linked_issues"] = linked_issues
         payload["project_states"] = project_states
-        payload["embedded_boards"] = _hydrate_embedded_boards(slug, board.data, exclude_board_id=board.id)
+        payload["embedded_boards"] = _hydrate_embedded_boards(slug, board.data, request.user, exclude_board_id=board.id)
         return Response(payload, status=status.HTTP_200_OK)
 
 
@@ -798,11 +851,7 @@ class BoardTicketsEndpoint(BaseAPIView):
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def post(self, request, slug, pk):
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
+        board = _get_visible_board_or_404(slug, request.user, pk)
         data = copy.deepcopy(board.data) if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
         nodes = list(data.get("nodes") or [])
         edges = list(data.get("edges") or [])
@@ -1016,11 +1065,7 @@ class BoardGenerateArchitectureEndpoint(BaseAPIView):
     def post(self, request, slug, pk):
         from plane.utils.board_arch_ai import generate_architecture_diagram
 
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
+        board = _get_visible_board_or_404(slug, request.user, pk)
         prompt = str(request.data.get("prompt") or "").strip()
         if not prompt:
             return Response({"error": "prompt is required"}, status=status.HTTP_400_BAD_REQUEST)
@@ -1086,11 +1131,7 @@ class BoardApplyCodeEndpoint(BaseAPIView):
     def post(self, request, slug, pk):
         from plane.utils.board_arch_ai import parse_diagram_code_to_layout
 
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
+        board = _get_visible_board_or_404(slug, request.user, pk)
         code = str(request.data.get("code") or "").strip()
         if not code:
             return Response({"error": "code is required"}, status=status.HTTP_400_BAD_REQUEST)
@@ -1141,11 +1182,7 @@ class BoardStyleEndpoint(BaseAPIView):
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER], level="WORKSPACE")
     def patch(self, request, slug, pk):
-        board = get_object_or_404(
-            Board.objects.select_related("project", "created_by", "updated_by"),
-            workspace__slug=slug,
-            pk=pk,
-        )
+        board = _get_visible_board_or_404(slug, request.user, pk)
         data = copy.deepcopy(board.data) if isinstance(board.data, dict) and board.data else copy.deepcopy(DEFAULT_BOARD_DATA)
 
         render_style = str(request.data.get("render_style") or "").strip().lower()

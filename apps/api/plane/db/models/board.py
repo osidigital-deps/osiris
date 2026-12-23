@@ -22,6 +22,7 @@ class Board(WorkspaceBaseModel):
     starred_by = models.JSONField(default=list, blank=True)
     data = models.JSONField(default=dict, blank=True)
     thumbnail_summary = models.JSONField(default=dict, blank=True)
+    is_public = models.BooleanField(default=True, db_index=True)
 
     class Meta:
         verbose_name = "Board"
@@ -31,6 +32,7 @@ class Board(WorkspaceBaseModel):
         indexes = [
             models.Index(fields=["workspace", "-updated_at"], name="workspace_board_ws_updated"),
             models.Index(fields=["workspace", "project"], name="workspace_board_ws_project"),
+            models.Index(fields=["workspace", "is_public", "-updated_at"], name="workspace_board_ws_vis"),
         ]
 
     def __str__(self):

@@ -11,7 +11,9 @@ import {
   Copy,
   Frame,
   LayoutGrid,
+  Link2,
   List,
+  Lock,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -206,6 +208,13 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
     } catch {
       setBoards((prev) => prev.map((b) => (b.id === board.id ? { ...b, is_starred: !nextStarred } : b)));
     }
+  };
+
+  const handleCopyLink = (e: React.MouseEvent, board: IBoardSummary) => {
+    e.stopPropagation();
+    setOpenMenuId(null);
+    void navigator.clipboard.writeText(`${window.location.origin}/${workspaceSlug}/boards/${board.id}`);
+    setToast({ type: TOAST_TYPE.SUCCESS, title: "Link copied" });
   };
 
   const handleDuplicate = async (e: React.MouseEvent, board: IBoardSummary) => {
@@ -517,6 +526,14 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
                               </button>
                               <button
                                 type="button"
+                                onClick={(e) => handleCopyLink(e, board)}
+                                className="text-xs flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-surface-2"
+                              >
+                                <Link2 className="size-3.5 text-secondary" />
+                                Copy link
+                              </button>
+                              <button
+                                type="button"
                                 onClick={(e) => void handleDuplicate(e, board)}
                                 className="text-xs flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-surface-2"
                               >
@@ -575,11 +592,21 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
                   <div className="flex flex-col gap-1.5 p-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm truncate font-semibold text-primary">{board.name}</h3>
-                      {board.project_identifier && (
-                        <span className="flex-shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold text-secondary">
-                          {board.project_identifier}
-                        </span>
-                      )}
+                      <div className="flex flex-shrink-0 items-center gap-1">
+                        {!board.is_public && (
+                          <span
+                            className="inline-flex items-center rounded bg-surface-2 p-1 text-tertiary"
+                            title="Private: only the owner can see this board"
+                          >
+                            <Lock className="size-3" />
+                          </span>
+                        )}
+                        {board.project_identifier && (
+                          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold text-secondary">
+                            {board.project_identifier}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="truncate text-[11px] text-tertiary">
                       Updated {formatRelativeTime(board.updated_at)}
@@ -628,7 +655,14 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
                             <Shapes className="size-3.5" />
                           </span>
                           <div className="min-w-0">
-                            <p className="text-sm truncate font-medium text-primary">{board.name}</p>
+                            <p className="text-sm flex items-center gap-1.5 truncate font-medium text-primary">
+                              {board.name}
+                              {!board.is_public && (
+                                <span className="flex-shrink-0 text-tertiary" title="Private">
+                                  <Lock className="size-3" />
+                                </span>
+                              )}
+                            </p>
                             {board.description && (
                               <p className="truncate text-[11px] text-tertiary">{board.description}</p>
                             )}
@@ -668,6 +702,14 @@ export const BoardsDashboard = observer(function BoardsDashboard({ workspaceSlug
                             )}
                           >
                             <Star className={cn("size-3.5", board.is_starred && "fill-current")} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => handleCopyLink(e, board)}
+                            title="Copy link"
+                            className="rounded p-1 text-tertiary hover:bg-surface-2 hover:text-primary"
+                          >
+                            <Link2 className="size-3.5" />
                           </button>
                           <button
                             type="button"

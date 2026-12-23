@@ -55,6 +55,7 @@ export class BoardService extends APIService {
       icon_color?: string;
       template_key?: string;
       data?: IBoardCanvasData;
+      is_public?: boolean;
     }
   ): Promise<IBoardDetail> {
     return unwrap(this.post(this.url(workspaceSlug), payload));
@@ -74,6 +75,8 @@ export class BoardService extends APIService {
       icon_color: string;
       is_starred: boolean;
       data: IBoardCanvasData;
+      is_public: boolean;
+      visibility: "private" | "public";
     }>,
     hydrate = false
   ): Promise<IBoardSummary & Partial<Pick<IBoardDetail, "linked_issues" | "project_states">>> {
