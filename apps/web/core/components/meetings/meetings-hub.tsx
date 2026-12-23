@@ -10,6 +10,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import {
   CheckCircle2,
   Clock,
+  Copy,
   FileText,
   Globe,
   Headphones,
@@ -299,6 +300,16 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
       rec.pause();
       setIsPaused(true);
     }
+  };
+
+  const handleCopyLiveTranscript = () => {
+    // Reads whatever has accumulated in state at click-time, so copying
+    // again later (once more has been spoken) picks up the extra lines -
+    // there's nothing to track between clicks, state already grows on its own.
+    const text = [liveTranscript, liveInterim].filter(Boolean).join(" ").trim();
+    if (!text) return;
+    void navigator.clipboard.writeText(text);
+    setToast({ type: TOAST_TYPE.SUCCESS, title: "Transcript copied" });
   };
 
   const handleStopAndFinalize = async () => {
@@ -796,15 +807,27 @@ export const MeetingsHub = observer(function MeetingsHub({ workspaceSlug }: Meet
             {/* Live transcript preview + optional quick notes */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div className="rounded-lg border border-subtle bg-surface-1 p-3">
-                <div className="mb-1 flex items-center justify-between">
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <p className="text-[11px] font-semibold text-secondary">Live Transcript</p>
-                  {liveProvider && (
-                    <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-tertiary">
-                      {liveProvider === "local_whisper" || liveProvider === "whisper"
-                        ? "Whisper verified"
-                        : "Instant preview (Whisper refines every 15s & on stop)"}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {liveProvider && (
+                      <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-tertiary">
+                        {liveProvider === "local_whisper" || liveProvider === "whisper"
+                          ? "Whisper verified"
+                          : "Instant preview (Whisper refines every 15s & on stop)"}
+                      </span>
+                    )}
+                    {(liveTranscript || liveInterim) && (
+                      <button
+                        type="button"
+                        onClick={handleCopyLiveTranscript}
+                        title="Copy transcript so far"
+                        className="rounded p-1 text-tertiary hover:bg-surface-2 hover:text-primary"
+                      >
+                        <Copy className="size-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="text-xs max-h-28 overflow-y-auto leading-relaxed text-primary">
                   {liveTranscript || liveInterim ? (
