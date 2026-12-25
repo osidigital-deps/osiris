@@ -17,6 +17,7 @@ import {
   dueNote,
   MIN_SHEET_WIDTH,
   MIN_TIMELINE_WIDTH,
+  PRESETS,
   epicRoots,
   idsBetween,
   fromDay,
@@ -283,6 +284,12 @@ describe("epics (group by parent)", () => {
       "m2",
       "None",
     ]);
+  });
+
+  it("offers epics as one-click groupings", () => {
+    const levelsOf = (label: string) => PRESETS.find((preset) => preset.label === label)?.levels;
+    expect(levelsOf("Epic")).toEqual(["module"]);
+    expect(levelsOf("Epic → Assignee")).toEqual(["module", "assignee"]);
   });
 });
 
