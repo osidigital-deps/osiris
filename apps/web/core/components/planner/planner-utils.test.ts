@@ -18,6 +18,7 @@ import {
   MIN_SHEET_WIDTH,
   MIN_TIMELINE_WIDTH,
   PRESETS,
+  epicRanks,
   epicRoots,
   idsBetween,
   fromDay,
@@ -284,6 +285,12 @@ describe("epics (group by parent)", () => {
       "m2",
       "None",
     ]);
+  });
+
+  it("orders epics by name, reading numbers as numbers", () => {
+    const names = ["2.10 India", "3.1 Campaigns", "2.9 Radar", "1.1 Service portfolio"];
+    const ranks = epicRanks(names.map((name) => ({ id: name, name })));
+    expect([...ranks.keys()]).toEqual(["1.1 Service portfolio", "2.9 Radar", "2.10 India", "3.1 Campaigns"]);
   });
 
   it("offers epics as one-click groupings", () => {

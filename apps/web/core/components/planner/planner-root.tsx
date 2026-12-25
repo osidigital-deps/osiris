@@ -58,6 +58,7 @@ import {
   buildRows,
   clampColumnWidth,
   clampSheetWidth,
+  epicRanks,
   epicRoots,
   fromDay,
   idsBetween,
@@ -461,17 +462,30 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
   const issuesById = useMemo(() => new Map((issues ?? []).map((issue) => [issue.id, issue])), [issues]);
   const roots = useMemo(() => epicRoots(issues ?? []), [issues]);
 
+  // epics sort by name, the way the Epics page lists them
+  const moduleIds = getProjectModuleIds(projectId);
+  const moduleRank = useMemo(
+    () =>
+      epicRanks(
+        (moduleIds ?? []).flatMap((id) => {
+          const epic = getModuleById(id);
+          return epic ? [{ id, name: epic.name }] : [];
+        })
+      ),
+    [moduleIds, getModuleById]
+  );
+
   const orderOf = useCallback(
     (groupBy: TPlannerGroupKey, value: string): number => {
       if (groupBy === "state") return states[value]?.sequence ?? 1e9;
       if (groupBy === "parent") return issuesById.get(value)?.sequence_id ?? 1e9;
-      if (groupBy === "module") return getModuleById(value)?.sort_order ?? 1e9;
+      if (groupBy === "module") return moduleRank.get(value) ?? 1e9;
       if (groupBy === "state_group") return STATE_GROUP_ORDER.indexOf(value);
       if (groupBy === "priority") return PRIORITY_ORDER.indexOf(value);
       if (groupBy === "type") return issueTypes.findIndex((type) => type.id === value);
       return peopleRank.get(value) ?? 1e9;
     },
-    [states, issueTypes, peopleRank, issuesById, getModuleById]
+    [states, issueTypes, peopleRank, issuesById, moduleRank]
   );
 
   const rows = useMemo(

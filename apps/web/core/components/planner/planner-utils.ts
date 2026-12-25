@@ -227,6 +227,15 @@ export const BAR_STYLE: Record<TBarStatus, { fill: string; label: string }> = {
   planned: { fill: "#8D95A5", label: "Planned" },
 };
 
+const epicNames = new Intl.Collator("en-US", { numeric: true, sensitivity: "base" });
+
+/** Where each epic sorts: by name with numbers read as numbers (2.9 before 2.10), as on the Epics page. */
+export const epicRanks = (epics: { id: string; name: string }[]): Map<string, number> => {
+  // oxlint-disable-next-line unicorn/no-array-sort -- sorting a fresh copy
+  const sorted = [...epics].sort((a, b) => epicNames.compare(a.name, b.name));
+  return new Map(sorted.map((epic, index) => [epic.id, index]));
+};
+
 /** The one-click groupings offered above the planner. */
 export const PRESETS: { label: string; levels: TPlannerGroupKey[] }[] = [
   { label: "Lead → Assignee", levels: ["lead", "assignee"] },
