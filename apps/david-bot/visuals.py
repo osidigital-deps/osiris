@@ -29,7 +29,7 @@ VISUAL_TOOL = {
         "Lay out a card under your reply from tiles, charts, tables and lists. Use it whenever an answer holds figures or "
         "records worth seeing and no other show_ tool fits. Read the roadmap first, then pass its figures exactly, unrounded. "
         "Blocks, in the order shown:\n"
-        "- tiles: 2 to 4 headline figures (items: label, value, tone)\n"
+        "- tiles: 2 to 4 headline figures (items: label, value, tone; format usd for money, on the block or the item)\n"
         "- bars: rank or compare one figure across names, such as open tickets by owner (items: label, value)\n"
         "- columns: compare years or groups across the same labels, or a short trend (labels, series); stacked=true for parts of a whole\n"
         "- line: a trend over 6 or more dates (labels as YYYY-MM-DD, series)\n"

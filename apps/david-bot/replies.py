@@ -13,10 +13,11 @@ _RULE_RE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$|^\s*\|\s*:?-
 _CELL_RE = re.compile(r"(?<!\\)\|")
 _FIGURE_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s.*\d", re.MULTILINE)
 
+EXPLANATION = "**What it is for**"
 CARD_NOTE = (
-    "Not sent yet: this lists figures as text, and Teams can't show tables in a message. Put them on a card now: show_status "
+    "Not sent, and nobody has seen it: this lists figures as text, and Teams can't show tables in a message. Put them on a card now: show_status "
     "for where the roadmap stands, or else show_visual. Then answer in one to three sentences without repeating the card. If the person asked for "
-    "plain text, or these are not figures or records, give your answer again as text without a table. Don't mention this note."
+    "plain text, or these are not figures or records, give your answer again as text without a table. Write it as your first and only reply: no corrections to this one, and don't mention this note."
 )
 
 
@@ -34,6 +35,8 @@ def has_table(text: str) -> bool:
 
 
 def belongs_on_a_card(text: str, *, has_cards: bool) -> bool:
+    if EXPLANATION in text and not has_table(text):
+        return False  # an explanation mentions figures, but a card can't replace it
     return has_table(text) or (not has_cards and len(_FIGURE_LINE_RE.findall(text)) >= LINES_FOR_A_CARD)
 
 

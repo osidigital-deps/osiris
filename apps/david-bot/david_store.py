@@ -17,6 +17,9 @@ CHATS_PK = "__DAVID_CHATS__"
 PLANS_PK = "__DAVID_PLANS__"
 CLAIMS_PK = "__DAVID_CLAIMS__"
 FACTS_PK = "__DAVID_FACTS__"
+SCHEDULES_PK = "__DAVID_SCHEDULES__"
+LINKS_PK = "__DAVID_SHEETS__"
+LINK_DAYS = 30
 PLAN_DAYS = 3
 CLAIM_DAYS = 3
 
@@ -71,7 +74,13 @@ def _list(pk: str) -> list[dict[str, Any]]:
     else:
         from boto3.dynamodb.conditions import Key
 
-        items = table.query(KeyConditionExpression=Key("conversation_id").eq(pk)).get("Items") or []
+        items, page = [], {}
+        while True:
+            found = table.query(KeyConditionExpression=Key("conversation_id").eq(pk), **page)
+            items += found.get("Items") or []
+            if not found.get("LastEvaluatedKey"):
+                break
+            page = {"ExclusiveStartKey": found["LastEvaluatedKey"]}
     return [json.loads(item["value"]) for item in items]
 
 
@@ -84,17 +93,24 @@ def is_registered(conversation_id: str) -> bool:
 
 
 def save_plan(conversation_id: str, plan: dict[str, Any]) -> None:
-    """One plan per chat: a newer draft replaces the older one."""
-    _put(PLANS_PK, conversation_id, plan, PLAN_DAYS)
+    """Keep a plan until someone says yes: {"id", "ops", "by", "name"}. One per person: their newer draft replaces their older."""
+    for other in list_plans(conversation_id):
+        if other["by"] == plan["by"] and other["id"] != plan["id"]:
+            take_plan(conversation_id, other["id"])
+    kept = {**plan, "conversation_id": conversation_id, "drafted": int(time.time())}
+    _put(PLANS_PK, f"{conversation_id}|{plan['id']}", kept, PLAN_DAYS)
 
 
-def take_plan(conversation_id: str, plan_id: str = "") -> dict[str, Any] | None:
-    """Remove and return the waiting plan. With `plan_id`, only if it is still that one."""
-    plan = _take(PLANS_PK, conversation_id)
-    if plan and plan_id and plan["id"] != plan_id:
-        save_plan(conversation_id, plan)
-        return None
-    return plan
+def list_plans(conversation_id: str) -> list[dict[str, Any]]:
+    """The plans waiting in a chat, newest first."""
+    oldest = time.time() - PLAN_DAYS * 86400
+    found = [p for p in _list(PLANS_PK) if p.get("conversation_id") == conversation_id and p["drafted"] > oldest]
+    return sorted(found, key=lambda p: p["drafted"], reverse=True)
+
+
+def take_plan(conversation_id: str, plan_id: str) -> dict[str, Any] | None:
+    """Remove and return a waiting plan, so it can only ever be saved once."""
+    return _take(PLANS_PK, f"{conversation_id}|{plan_id}")
 
 
 def claim(key: str) -> bool:
@@ -155,3 +171,39 @@ def save_preference(plane_email: str, record: dict[str, Any]) -> None:
 
 def remove_preference(plane_email: str, preference_id: str) -> None:
     _take(_preferences_pk(plane_email), preference_id)
+
+
+def save_link(link_id: str, link: dict[str, Any]) -> None:
+    """What a file button opens: a finished file, or a ticket sheet with the chat its changes go back to."""
+    _put(LINKS_PK, link_id, {**link, "expires": int(time.time()) + LINK_DAYS * 86400}, LINK_DAYS)
+
+
+def find_link(link_id: str) -> dict[str, Any] | None:
+    table = _table()
+    if table is None:
+        item = _memory.get((LINKS_PK, link_id))
+    else:
+        from boto3.dynamodb.conditions import Key
+
+        found = table.query(KeyConditionExpression=Key("conversation_id").eq(LINKS_PK) & Key("ts_id").eq(link_id))
+        item = next(iter(found.get("Items") or []), None)
+    link = json.loads(item["value"]) if item else None
+    # DynamoDB can take days to remove expired items.
+    return link if link and link["expires"] > time.time() else None
+
+
+def save_schedule(schedule: dict[str, Any]) -> None:
+    _put(SCHEDULES_PK, schedule["id"], schedule)
+
+
+def list_schedules(conversation_id: str = "") -> list[dict[str, Any]]:
+    """Every schedule, or one chat's."""
+    return [s for s in _list(SCHEDULES_PK) if not conversation_id or s["conversation_id"] == conversation_id]
+
+
+def remove_schedule(schedule_id: str) -> None:
+    _take(SCHEDULES_PK, schedule_id)
+
+
+def find_chat(conversation_id: str) -> dict[str, Any] | None:
+    return next((chat for chat in registered_chats() if chat["conversation_id"] == conversation_id), None)

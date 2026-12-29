@@ -4,7 +4,11 @@ David keeps the 2027 DE Growth Roadmap (the Plane project in `DAVID_PROJECT`) mo
 
 - **Monday, 9:30 AM IST:** a status card. It shows which goals are on track, which need attention and what is due.
 - **Weekdays, 9:30 AM IST:** tags the owner of anything due in a week, due tomorrow, or late.
-- **Any time:** mention `@David` in the roadmap chat, or message him directly.
+- **Any time:** mention `@David` in the roadmap chat, or message him directly. In the chat, a reply soon after one of his messages, such as "sure", needs no tag.
+- **In Excel:** ask for the tasks in Excel. A button opens a page to download the sheet and send it back; the edits come to the chat as a plan to approve. The link needs no sign-in and works for 30 days.
+- **Pipeline and deals:** ask what is open, won or lost. A card groups the OneCRM deals by region, owner, stage, sales motion or month, and each group opens to its deals. Costs and margins are never shown.
+- **Any other PDF, Word or Excel file:** ask for a report, brief, list or figures as a file. A button downloads it. The link needs no sign-in and works for 30 days.
+- **On a timer:** ask any chat or DM he answers in for a regular check, reminder or report ("every week keep us on track"). He asks how often, when and in what format, then saves it for that chat. Ask what is scheduled to see, change or stop it, including his own Monday status and weekday reminders. Times are India time; a timed run never changes the roadmap. An EventBridge rule, `osiris-david-schedules`, looks for due ones every five minutes.
 
 | Say                                       | What happens                                                                        |
 | ----------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -76,6 +80,6 @@ also needs a David deploy. The card pieces (`card_parts.py`, `visuals.py`, `repl
 from Friday in the PRISM repo.
 
 ```bash
-cd apps/david-bot && uv run --no-project --with pytest --with httpx --with 'PyJWT[crypto]' --with boto3 --with anthropic \
+cd apps/david-bot && uv run --no-project --with pytest --with httpx --with 'PyJWT[crypto]' --with boto3 --with anthropic --with openpyxl --with defusedxml --with python-docx --with fpdf2 \
   python -m pytest -q tests
 ```

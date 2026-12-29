@@ -139,5 +139,13 @@ aws lambda add-permission --region "$REGION" --function-name "$NAME" --statement
 aws events put-targets --region "$REGION" --rule "$RULE_NAME" \
   --targets "[{\"Id\":\"david-daily\",\"Arn\":\"${FUNC_ARN}\",\"Input\":\"{\\\"_david_daily\\\":true}\"}]" >/dev/null
 
+# Schedules people set up in a chat: David looks every five minutes for ones that are due.
+TICK_ARN=$(aws events put-rule --region "$REGION" --name "osiris-david-schedules" --schedule-expression "cron(0/5 * * * ? *)" \
+  --state ENABLED --description "David: schedules set up in chats" --query 'RuleArn' --output text)
+aws lambda add-permission --region "$REGION" --function-name "$NAME" --statement-id "AllowEventBridgeSchedules" \
+  --action "lambda:InvokeFunction" --principal "events.amazonaws.com" --source-arn "$TICK_ARN" >/dev/null 2>&1 || true
+aws events put-targets --region "$REGION" --rule "osiris-david-schedules" \
+  --targets "[{\"Id\":\"david-schedules\",\"Arn\":\"${FUNC_ARN}\",\"Input\":\"{\\\"_david_tick\\\":true}\"}]" >/dev/null
+
 echo "Teams messaging endpoint: ${FUNC_URL%/}/teams/bot"
 echo "Health:                   ${FUNC_URL%/}/health"

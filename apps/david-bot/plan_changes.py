@@ -16,14 +16,21 @@ from roadmap import Goal, Roadmap, Ticket, format_day
 
 MAX_OPS = 80
 _YES = re.compile(
-    r"\b(yes|yep|yeah|go ahead|approved?|apply|do it|ok|okay|confirm(ed)?|sounds good|looks good|save it)\b", re.I
+    r"\b(yes|yep|yup|yeah|yea|ya|sure|ok|okay|k|alright|all right|absolutely|definitely|of course|certainly|agreed?|approved?|"
+    r"confirm(ed)?|correct|perfect|fine|proceed|continue|apply|go ahead|go for it|go with|go on|do it|do that|do so|please do|"
+    r"make it happen|ship it|save|sounds (good|great|fine)|looks (good|great|fine)|lgtm|works for me|all good|why not|"
+    r"option (\d|[a-d]|one|two|three)|the (first|second|third|last)( one| option)?)\b"
+    r"|[\U0001F44D\u2705\U0001F44C]",
+    re.I,
 )
+# Polite words that hold a "no" without meaning it.
+_HARMLESS = re.compile(r"\b(no (problem|worries|issues?|objections?)|why not)\b", re.I)
 _NOT_YES = re.compile(r"\b(no|not|don'?t|do not|wait|hold on|stop|cancel|instead|but)\b", re.I)
 
 
 def is_approval(message: str) -> bool:
     """A clear yes with no second thoughts. 'Yes, but make it 8' is a change request."""
-    return bool(_YES.search(message)) and not _NOT_YES.search(message.replace("\u2019", "'"))
+    return bool(_YES.search(message)) and not _NOT_YES.search(_HARMLESS.sub(" ", message.replace("\u2019", "'")))
 
 
 def _day(raw: str) -> dt.date:
@@ -48,6 +55,10 @@ def _snapshot(item: Ticket | Goal) -> dict[str, Any]:
     return {**_dates(item.start, item.due), "owners": sorted(owners), "state": state, "name": item.name}
 
 
+def _as_html(text: str) -> str:
+    return "".join(f"<p>{escape(line.strip())}</p>" for line in text.splitlines() if line.strip())
+
+
 def _goal_of(roadmap: Roadmap, ticket: Ticket) -> str:
     return next((g.name for g in roadmap.goals if any(t.id == ticket.id for t in g.tickets)), "")
 
@@ -66,6 +77,7 @@ def change_op(
     owner: str = "",
     name: str = "",
     note: str = "",
+    details: str = "",
     close_as: str = "",
 ) -> dict[str, Any]:
     """Build one change to a ticket or goal. `close_as` is 'completed' or 'cancelled' (tickets only)."""
@@ -94,16 +106,19 @@ def change_op(
     if note and not is_ticket:
         patch["description"] = f"{item.description}\n\n{note.strip()}".strip()
         parts.append(f"note added: {literal(note)}")
+    if details.strip() and is_ticket:
+        parts.append(f"details added: {literal(details)}")
     if close_as and is_ticket and item.state_group != close_as:
         patch["state"] = roadmap.state_id(close_as)
         parts.append("done" if close_as == "completed" else "cancelled")
-    if not patch:
+    if not patch and not (details.strip() and is_ticket):
         raise PlaneError(f"{item.name} already has those values.")
     label = f"[{item.key} {literal(item.name)}]({item.url})" if is_ticket else f"Goal {literal(item.name)}"
     return {
         "kind": "ticket" if is_ticket else "goal",
         "id": item.id,
         "patch": patch,
+        "details": details.strip() if is_ticket else "",
         "was": _snapshot(item),
         "line": f"{label}: {', '.join(parts)}",
         "view": _view(
@@ -177,7 +192,14 @@ def new_goal_op(
 
 
 def new_ticket_op(
-    roadmap: Roadmap, *, goal: str, name: str, due_date: str = "", owner: str = "", new_goals: dict[str, str] | None = None
+    roadmap: Roadmap,
+    *,
+    goal: str,
+    name: str,
+    due_date: str = "",
+    owner: str = "",
+    details: str = "",
+    new_goals: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """`new_goals` holds the names of goals created in the same plan, by reference."""
     ref = f"new:{goal.strip().lower()}"
@@ -198,6 +220,9 @@ def new_ticket_op(
         person = roadmap.find_person(owner)
         body.update({"assignees": [person], "lead": person})
         parts.append(f"owner {roadmap.owner_names([person])}")
+    if details.strip():
+        body["description_html"] = _as_html(details)
+        parts.append(literal(details))
     detail = f" ({', '.join(parts)})" if parts else ""
     return {
         "kind": "create",
@@ -207,6 +232,7 @@ def new_ticket_op(
         "view": _view(
             goal_name,
             literal(title),
+            what=literal(details),
             owner=roadmap.owner_names(body.get("assignees", [])),
             due=body.get("target_date"),
         ),
@@ -306,7 +332,12 @@ def schedule_ops(
 def _save(roadmap: Roadmap, op: dict[str, Any]) -> None:
     client, base = roadmap.client, roadmap.path
     if op["kind"] == "ticket":
-        client.request("PATCH", f"{base}/work-items/{op['id']}/", body=op["patch"])
+        path, patch = f"{base}/work-items/{op['id']}/", op["patch"]
+        if op.get("details"):
+            # Added below what the ticket says now, never in place of it.
+            before = client.request("GET", path).get("description_html") or ""
+            patch = {**patch, "description_html": before + _as_html(op["details"])}
+        client.request("PATCH", path, body=patch)
     elif op["kind"] == "delete":
         client.request("DELETE", f"{base}/work-items/{op['id']}/")
         roadmap.forget_goal_links()
@@ -317,10 +348,20 @@ def _save(roadmap: Roadmap, op: dict[str, Any]) -> None:
     else:
         if op["kind"] == "create":
             created = client.request("POST", f"{base}/work-items/", body=op["body"])
-            # From here a retry must only file the ticket under its goal, never create it again.
+            # From here a retry must only finish the ticket, never create it again.
             op.update({"kind": "link", "id": str(created["id"])})
-        client.request("POST", f"{base}/modules/{op['goal_id']}/module-issues/", body={"issues": [op["id"]]})
-        roadmap.forget_goal_links()
+            # Plane gives a ticket without an owner to the board's default assignee. The plan said no owner.
+            op["clear_owner"] = not op["body"].get("assignees")
+        if op.get("clear_owner"):
+            client.request("PATCH", f"{base}/work-items/{op['id']}/", body={"assignees": []})
+            op["clear_owner"] = False
+
+
+def _file(roadmap: Roadmap, ops: list[dict[str, Any]]) -> None:
+    """Put new tickets under their goal, all in one request: Plane allows about 60 a minute."""
+    path = f"{roadmap.path}/modules/{ops[0]['goal_id']}/module-issues/"
+    roadmap.client.request("POST", path, body={"issues": [op["id"] for op in ops]})
+    roadmap.forget_goal_links()
 
 
 def apply_ops(roadmap: Roadmap, ops: list[dict[str, Any]]) -> tuple[list[str], list[str], list[dict[str, Any]]]:
@@ -331,7 +372,22 @@ def apply_ops(roadmap: Roadmap, ops: list[dict[str, Any]]) -> tuple[list[str], l
     retry: list[dict[str, Any]] = []
     going = {op["id"] for op in ops if op["kind"] == "delete"}
     waiting: set[str] = set()  # goals of this plan that weren't created
+    unfiled: list[dict[str, Any]] = []  # created tickets of one goal, not under it yet
+
+    def file_tickets() -> None:
+        if not unfiled:
+            return
+        try:
+            _file(roadmap, unfiled)
+            saved.extend(op["line"] for op in unfiled)
+        except PlaneError as exc:
+            problems.extend(f"{op['line']} (not saved: {exc})" for op in unfiled)
+            retry.extend(unfiled)
+        unfiled.clear()
+
     for op in ops:
+        if unfiled and op.get("goal_id") != unfiled[0]["goal_id"]:
+            file_tickets()
         if op.get("goal_id") in waiting:
             problems.append(f"{op['line']} (not saved: its goal wasn't created)")
             retry.append(op)
@@ -346,6 +402,9 @@ def apply_ops(roadmap: Roadmap, ops: list[dict[str, Any]]) -> tuple[list[str], l
                 continue
         try:
             _save(roadmap, op)
+            if op["kind"] == "link":
+                unfiled.append(op)
+                continue
             saved.append(op["line"])
             if op["kind"] == "create_goal":
                 for later in ops:
@@ -361,6 +420,7 @@ def apply_ops(roadmap: Roadmap, ops: list[dict[str, Any]]) -> tuple[list[str], l
                 continue
             problems.append(f"{op['line']} (not saved: {exc})")
             retry.append(op)
+    file_tickets()
     return saved, problems, retry
 
 

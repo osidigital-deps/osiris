@@ -19,13 +19,14 @@ def loaded(plane):
     return Roadmap.load("sam@example.com")
 
 
-@pytest.mark.parametrize("text", ["Yes", "ok go ahead", "Approved.", "yes, save this plan", "looks good"])
+@pytest.mark.parametrize("text", ["Yes", "ok go ahead", "Approved.", "yes, save this plan", "looks good", "sure", "Sure, save it and show",
+    "proceed", "option 1", "go with option 1", "please do", "go for it", "👍", "no problem, go ahead", "why not", "yea do it", "Fine by me"])
 def test_clear_yes(text):
     assert pc.is_approval(text)
 
 
 @pytest.mark.parametrize(
-    "text", ["no", "yes but make it 8", "don’t apply it", "ok wait", "what is the plan?", "", "not yet, looks good though"]
+    "text", ["no", "yes but make it 8", "don’t apply it", "ok wait", "what is the plan?", "", "not yet, looks good though", "not sure", "sure but later", "don't save", "hmm"]
 )
 def test_anything_else_is_not_a_yes(text):
     assert not pc.is_approval(text)
@@ -180,3 +181,34 @@ def test_small_plans_open_and_old_plans_stay_a_list(loaded):
     del ops[0]["view"]
     old = changes_card("Proposed plan", "", [ops[0]["line"]], style="accent", ops=ops)["content"]["body"]
     assert old[1]["text"] == ops[0]["line"]
+
+
+def test_new_tickets_keep_no_owner_and_are_filed_together(loaded, plane):
+    tickets = [{"goal": "Hiring", "name": f"Role {n}", "owner": "Asha" if n == 0 else ""} for n in range(4)]
+    ops = pc.draft_ops(loaded, new_tickets=tickets)
+    plane.fail_on = lambda m, p: PlaneError("down") if p.endswith("module-issues/") and m == "POST" else None
+    saved, problems, retry = pc.apply_ops(loaded, ops)
+    assert saved == [] and len(problems) == len(retry) == 4
+    plane.fail_on = None
+    plane.writes.clear()
+    saved, problems, retry = pc.apply_ops(loaded, json.loads(json.dumps(retry)))
+    # The tickets exist already, so trying again only files them, in one request.
+    assert len(saved) == 4 and problems == retry == [] and len(plane.writes) == 1
+    owners = {t.name: t.owner_ids for t in Roadmap.load("sam@example.com").find_goal("Hiring").tickets}
+    assert owners == {"Role 0": ["u2"], "Role 1": [], "Role 2": [], "Role 3": []}
+
+
+def test_details_go_into_the_ticket_without_losing_what_was_there(loaded, plane):
+    plane.tickets["t1"]["description_html"] = "<p>Before</p>"
+    ops = pc.draft_ops(
+        loaded,
+        ticket_changes=[{"ticket": "1", "details": "Pick 14 <names>.\nDone when Sales agrees."}],
+        new_tickets=[{"goal": "Hiring", "name": "Role", "details": "Write the ad."}],
+    )
+    assert "Done when Sales agrees." in ops[0]["line"] and "Write the ad." in ops[1]["line"]
+    saved, problems, _ = pc.apply_ops(loaded, json.loads(json.dumps(ops)))
+    assert len(saved) == 2 and problems == []
+    assert plane.tickets["t1"]["description_html"] == (
+        "<p>Before</p><p>Pick 14 &lt;names&gt;.</p><p>Done when Sales agrees.</p>"
+    )
+    assert any(t.get("description_html") == "<p>Write the ad.</p>" for t in plane.tickets.values())

@@ -36,6 +36,7 @@ class FakePlane:
     def __init__(self):
         self.goals, self.tickets, self.links = {}, {}, {}
         self.writes: list[tuple[str, str, dict]] = []
+        self.default_assignee = "u1"
         self.fail_on = None  # (method, path) -> exception or None
 
     def goal(self, gid, name, **fields):
@@ -71,7 +72,8 @@ class FakePlane:
             return {"id": gid}
         if not rest:
             number = 900 + len(self.tickets)
-            self.tickets[f"t{number}"] = {"id": f"t{number}", "sequence_id": number, "assignees": [], **body}
+            self.tickets[f"t{number}"] = {"id": f"t{number}", "sequence_id": number, **body}
+            self.tickets[f"t{number}"]["assignees"] = body.get("assignees") or [self.default_assignee]
             return {"id": f"t{number}"}
         if rest[-1] == "module-issues":
             if method == "POST":

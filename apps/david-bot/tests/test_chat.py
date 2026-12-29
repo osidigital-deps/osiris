@@ -185,7 +185,8 @@ def test_only_the_owner_sets_up_the_chat(goals, teams):
     assert post(message("set up this chat")) == "chat_registered"
     assert post(message("status", sender=ASHA)) == "answered"
     assert teams[-1]["attachments"][0]["content"]["type"] == "AdaptiveCard"
-    assert post(message("I think ABM is slow", sender=ASHA, mention=False)) == "noted"
+    side_talk = message("I think ABM is slow", sender=ASHA, mention=False, attachments=_reply_html("I think ABM is slow"))
+    assert post(side_talk) == "noted"
     assert "Where we stand" not in teams[-1].get("text", "")
 
 
@@ -219,6 +220,7 @@ def test_david_answers_when_his_tag_is_typed_as_plain_text(goals, claude, teams)
     claude.answers = [text("Done.")]
     assert post(message("@David set North to $2M", sender=ASHA, mention=False)) == "answered"
     assert claude.asked[-1][0]["content"].endswith("\nset North to $2M")
+    claude.answers = [text("NOT_FOR_ME")]
     assert post(message("mail me@david.com", mention=False)) == "noted"
     # A reply between two people that quotes "@David ..." is not for him.
     assert post(message("@David set North to $2M I agree", mention=False, attachments=_reply_html("I agree"))) == "noted"
@@ -311,6 +313,95 @@ def test_anyone_in_the_roadmap_chat_can_ask_and_change(goals, claude, teams, onl
     save = teams[-1]["attachments"][-1]["content"]["actions"][0]["data"]
     post(message("Yes, save this plan", mention=False, value=save, sender=sender))
     assert len(goals.writes) == 2
+
+
+def test_saved_tickets_show_at_once_on_a_card_that_opens(goals, claude):
+    tickets = [{"goal": "Fresh", "name": f"Fresh task {n}", "due_date": "2027-03-01"} for n in range(12)]
+    claude.answers = [call("draft_plan", new_goals=[{"name": "Fresh"}], new_tickets=tickets), text("Drafted.")]
+    ask("plan it")
+    claude.answers = [call("get_status"), call("apply_plan"), call("show_tickets"), text("Here they are.")]
+    answer = ask("yes")
+    shown = next(c["content"] for c in answer.cards if "Roadmap tickets" in c["text"])
+    words = json.dumps(shown)
+    assert all(f"Fresh task {n}" in words for n in range(12)) and "1 Mar 2027" in words
+    groups = [b["id"] for b in shown["body"] if str(b.get("id", "")).startswith("goal_")]
+    expand = next(a for a in shown["actions"] if a["title"] == "Expand all")
+    opened = {t["elementId"] for t in expand["targetElements"] if t["isVisible"]}
+    assert groups and set(groups) <= opened
+
+
+def test_tickets_can_be_grouped_by_region_owner_or_month(goals, claude):
+    goals.ticket(6, "g1", name="ABM: South India 1", target_date="2027-03-01", lead="u1", assignees=["u1"])
+    goals.ticket(7, "g1", name="ABM: India 2")
+    goals.ticket(8, "g1", name="ABM: Indiana 3")
+
+    def shown(**how):
+        claude.answers = [call("show_tickets", **how), text("Here.")]
+        return ask("breakdown").cards[0]
+
+    card = shown(group_by="words", words=["India", "South India"], words_are="Region")
+    assert card["text"].splitlines()[1:] == ["- India: 1 ticket", "- South India: 1 ticket", "- Everything else: 6 tickets"]
+    assert "tickets by region" in card["text"] and "1 Mar 2027" in json.dumps(card["content"]) and "No dates yet" in json.dumps(card["content"])
+    assert [line.split(":")[0] for line in shown(group_by="month")["text"].splitlines()[1:]] == ["- March 2027", "- June 2027", "- No date yet"]
+    assert "- No owner yet: " in shown(group_by="owner")["text"]
+
+
+def test_two_people_can_plan_at_once(goals, claude):
+    def plan(person, ticket):
+        claude.answers = [call("draft_plan", ticket_changes=[{"ticket": ticket, "due_date": "2027-09-09"}]), text("Drafted.")]
+        return ask("move it", person).cards[-1]["content"]["actions"][0]["data"]["plan_id"]
+
+    def yes(person, **which):
+        claude.answers = [call("apply_plan", **which), text("Done.")]
+        ask("yes", person)
+        return {key for key, t in goals.tickets.items() if t["target_date"] == "2027-09-09"}
+
+    plan(SAM, "DE27-1")
+    plan(ASHA, "DE27-2")
+    assert yes(SAM) == {"t1"}  # his own, though hers is newer
+    assert yes(SAM) == {"t1", "t2"}  # only hers is left, so a yes means that one
+
+    # Their own plan is from yesterday: a bare yes could mean either, so nothing is saved.
+    plan(SAM, "DE27-3")
+    hers = plan(ASHA, "DE27-4")
+    for (pk, _), item in david_store._memory.items():
+        if pk == david_store.PLANS_PK and "DE27-3" in item["value"]:
+            item["value"] = json.dumps({**json.loads(item["value"]), "drafted": json.loads(item["value"])["drafted"] - 86400})
+    assert yes(SAM) == {"t1", "t2"}
+    assert "Several plans" in claude.asked[-1][-1]["content"][0]["content"]
+    assert yes(SAM, plan_id=hers) == {"t1", "t2", "t4"}
+
+
+def test_an_explanation_with_figures_is_sent_as_written(goals, claude):
+    words = "**What it is for**\nAgree who to approach.\n**By region**\n- North: 14\n- South: 4\n- East: 2\n- West: 2\n- Mid: 2"
+    claude.answers = [text(words)]
+    assert ask("elaborate on the first ticket").text == words
+
+
+def test_an_untagged_answer_to_david_counts_and_side_talk_does_not(goals, claude, teams):
+    post(message("set up this chat"))
+    claude.answers = [call("draft_plan", cancel_tickets=["1"]), text("x" * 2500 + " Shall I save it?")]
+    post(message("drop the first"))
+    sent = len(teams)
+    claude.answers = [text("NOT_FOR_ME")]
+    assert post(message("lunch at one?", sender=ASHA, mention=False)) == "noted" and len(teams) == sent
+    # After a few messages between people, Claude isn't even asked.
+    claude.answers = [text("NOT_FOR_ME")] * 3
+    for words in ("one is fine", "where?", "downstairs", "sure"):
+        assert post(message(words, mention=False)) == "noted" and len(teams) == sent and goals.writes == []
+    assert claude.answers == []
+
+    claude.answers = [text("Still waiting for your yes.")]
+    post(message("what is waiting?"))
+    claude.answers = [call("apply_plan"), text("Saved.")]
+    assert post(message("sure, go ahead", sender=ASHA, mention=False)) == "answered"
+    assert len(goals.writes) == 1 and "Shall I save it?" in claude.asked[-1][0]["content"]
+    tagged = {"type": "mention", "text": "<at>Asha</at>", "mentioned": {"id": "29:asha"}}
+    assert post(message("<at>Asha</at> can you check?", mention=False, entities=[tagged])) == "noted"
+    # Buttons aside, leaving the chat always needs a tag.
+    claude.answers = [text("NOT_FOR_ME")]
+    post(message("status"))
+    assert post(message("leave this chat", mention=False)) == "noted" and david_store.is_registered(CHAT)
 
 
 def test_status_of_an_empty_roadmap(goals, teams):

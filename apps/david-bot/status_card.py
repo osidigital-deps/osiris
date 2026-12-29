@@ -172,6 +172,114 @@ def _owner_counts(views: list[dict[str, Any]]) -> str:
     return " · ".join(f"{literal(name) or 'No owner yet'} {len(theirs)}" for name, theirs in _by_owner(views).items())
 
 
+def _ticket_count(number: int) -> dict[str, Any]:
+    # Coloured like a link, because a tap on the row opens it.
+    return text_block(count_of(number, "ticket") if number else " ", size="small", color="accent", horizontalAlignment="right")
+
+
+def _open_and_close(body: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Buttons to open or close every goal on the card. Teams people miss that the rows open."""
+    keys = [str(block["id"]) for block in body if str(block.get("id", "")).startswith("goal_")]
+    if not keys:
+        return []
+
+    def button(title: str, is_open: bool) -> dict[str, Any]:
+        states = [(key, is_open) for key in keys] + [(f"{key}_open", is_open) for key in keys]
+        states += [(f"{key}_closed", not is_open) for key in keys]
+        targets = [{"elementId": name, "isVisible": visible} for name, visible in states]
+        return {"type": "Action.ToggleVisibility", "title": title, "targetElements": targets}
+
+    return [button("Expand all", True), button("Collapse all", False)]
+
+
+def sheet_card(count: int, days: int, url: str) -> dict[str, Any]:
+    detail = f"{count_of(count, 'ticket')}, with owners and dates to fill in"
+    steps = "Download it, fill in the yellow columns, and send it back on the same page. I'll post the changes here to approve."
+    note = f"Anyone with this link can open the sheet. It works for {days} days."
+    body = [
+        banner("DE Growth Roadmap", "Roadmap in Excel", detail, "accent"),
+        text_block(steps),
+        text_block(note, size="small", isSubtle=True),
+    ]
+    words = f"**Roadmap in Excel** ({detail})\n[Open the sheet page]({url})\n{steps} {note}"
+    return {"content": card(body, [open_url("Open the sheet page", url)], "Roadmap in Excel"), "text": words}
+
+
+def file_card(title: str, name: str, days: int, url: str) -> dict[str, Any]:
+    note = f"Anyone with this link can download it. It works for {days} days."
+    kind = {"xlsx": "Excel file", "docx": "Word document", "pdf": "PDF"}[name.rsplit(".", 1)[1]]
+    body = [banner("DE Growth Roadmap", literal(title), kind, "accent"), text_block(note, size="small", isSubtle=True)]
+    words = f"**{literal(title)}** ({kind})\n[Download]({url})\n{note}"
+    return {"content": card(body, [open_url("Download", url)], title), "text": words}
+
+
+def _ticket_table(tickets: list[dict[str, Any]]) -> dict[str, Any]:
+    def row(cells: tuple[str, ...], **style: Any) -> dict[str, Any]:
+        items = [{"type": "TableCell", "items": [text_block(cell, size="small", **style)]} for cell in cells]
+        return {"type": "TableRow", "cells": items}
+
+    rows = [
+        row(
+            (
+                _ticket_title(t),
+                literal(t["owner"]) if t["owner"] != "no owner" else "-",
+                format_day(dt.date.fromisoformat(t["due"])) if t["due"] else "-",
+            )
+        )
+        for t in tickets
+    ]
+    return {
+        "type": "Table",
+        "firstRowAsHeader": True,
+        "showGridLines": False,
+        "columns": [{"width": 5}, {"width": 2}, {"width": 2}],
+        "rows": [row(("Task", "Owner", "Due"), weight="bolder"), *rows],
+    }
+
+
+def _ticket_list(tickets: list[dict[str, Any]]) -> dict[str, Any]:
+    lines = []
+    for t in tickets:
+        due = f"due {format_day(dt.date.fromisoformat(t['due']))}" if t["due"] else "no date"
+        lines.append(f"- {_ticket_title(t)} · {literal(t['owner'])} · {due}")
+    return text_block("\n".join(lines), size="small")
+
+
+def _date_span(tickets: list[dict[str, Any]]) -> str:
+    dates = sorted(dt.date.fromisoformat(t["due"]) for t in tickets if t["due"])
+    if not dates:
+        return "No dates yet"
+    span = f"Due {format_day(dates[0])}" + (f" to {format_day(dates[-1])}" if dates[0] != dates[-1] else "")
+    missing = len(tickets) - len(dates)
+    return f"{span}, {missing} without a date" if missing else span
+
+
+def tickets_card(title: str, groups: list[tuple[str, list[dict[str, Any]]]], url: str, noun: str = "goal") -> dict[str, Any] | None:
+    """Every ticket by goal, region or whatever `noun` says: a row per group that opens to its tasks, owners and dates. None when it can't fit."""
+    total = sum(len(tickets) for _, tickets in groups)
+    where = f"in {count_of(len(groups), 'goal')}" if noun == "goal" else f"by {noun}"
+    detail = f"{count_of(total, 'ticket')} {where}"
+    # A table takes more room than a list, and Teams refuses a card that is too big.
+    for draw in (_ticket_table, _ticket_list):
+        body = [banner("DE Growth Roadmap", title, detail, "accent")]
+        for index, (name, tickets) in enumerate(groups):
+            left = [text_block(literal(name), weight="bolder")]
+            views = [{"owner": t["owner"]} for t in tickets]
+            left.append(text_block(f"👤 {_owner_counts(views)}", size="small", isSubtle=True, spacing="none"))
+            left.append(text_block(f"📅 {_date_span(tickets)}", size="small", isSubtle=True, spacing="none"))
+            rows = opening_row(
+                f"goal_{index}", literal(name), left, _ticket_count(len(tickets)), [draw(tickets)], is_open=total <= 10
+            )
+            rows[0] = {**rows[0], "spacing": "medium", "separator": True}
+            body.extend(rows)
+        if fits(body):
+            words = [f"**{title}** ({detail})"]
+            words += [f"- {literal(name)}: {count_of(len(tickets), 'ticket')}" for name, tickets in groups]
+            actions = [*_open_and_close(body), open_url("Open the roadmap", url)]
+            return {"content": card(body, actions, title), "text": "\n".join(words)}
+    return None
+
+
 def _ticket_line(view: dict[str, Any]) -> str:
     details = [view["what"]] if view["what"] else []
     if view["due"]:
@@ -199,7 +307,7 @@ def _goal_group(key: str, name: str, ops: list[dict[str, Any]], is_open: bool) -
         inside.append(text_block(f"👤 {literal(owner) or 'No owner yet'}", weight="bolder", color="accent", spacing="medium"))
         # One list per owner: a block per ticket would make a long plan too big for Teams.
         inside.append(text_block("\n".join(_ticket_line(view) for view in theirs), size="small", spacing="small"))
-    right = text_block(count_of(len(tickets), "ticket") if tickets else " ", size="small", horizontalAlignment="right")
+    right = _ticket_count(len(tickets))
     if not inside:
         return [columns(("stretch", left), ("auto", right), spacing="medium")]
     rows = opening_row(key, literal(name) or "tickets without a goal", left, right, inside, is_open=is_open)
@@ -256,7 +364,7 @@ def changes_card(
     top = [banner("DE Growth Roadmap", title, detail, style)]
     # Plans drafted before cards were grouped have no view.
     groups = _grouped(ops) if ops and all("view" in op or op["kind"] == "delete" for op in ops) else []
-    changes, actions = (groups, []) if groups and fits([*top, *groups]) else _listed(lines)
+    changes, actions = (groups, _open_and_close(groups)) if groups and fits([*top, *groups]) else _listed(lines)
     body = [*top, *changes]
     if plan_id:
         body.append(text_block("Nothing is saved yet. Save it here, reply yes, or tell me what to change.", separator=True))
