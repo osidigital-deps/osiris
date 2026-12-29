@@ -47,7 +47,6 @@ env:
   AWS_ROLE_ARN: arn:aws:iam::702024837763:role/plane-gha-deploy
   INSTANCE_ID: i-026cd310551c8f711
   ECR_REPO: plane-backend
-  REPO_URL: https://github.com/${{ github.repository }}.git
 
 jobs:
   deploy:
@@ -89,17 +88,18 @@ jobs:
         run: |
           set -euo pipefail
           # AWS-RunShellScript runs these lines with /bin/sh (dash) as root.
-          # deploy.sh is taken from the commit being deployed, from its own
-          # clone - same pattern as deploy-hades.yml.
-          jq -n --arg sha "$SHA" --arg repo "$REPO_URL" --arg registry "$REGISTRY" '{
+          # deploy.sh and the compose file travel inside the command, from the
+          # commit being deployed: the repo is private and the box has no
+          # GitHub login.
+          FILES=$(tar -czf - -C deployments/de-presales-poc deploy.sh docker-compose.yaml | base64 -w0)
+          jq -n --arg sha "$SHA" --arg files "$FILES" --arg registry "$REGISTRY" '{
             executionTimeout: ["1800"],
             commands: [
               "set -eu",
               "mkdir -p /opt/plane-build && cd /opt/plane-build",
-              "rm -rf deploy-src && git init -q deploy-src",
-              ("git -C deploy-src fetch -q --depth 1 " + $repo + " " + $sha),
-              "git -C deploy-src checkout -q FETCH_HEAD",
-              ("bash deploy-src/deployments/de-presales-poc/deploy.sh " + $sha + " " + $registry)
+              "rm -rf deploy-src && mkdir deploy-src",
+              ("echo " + $files + " | base64 -d | tar -xzf - -C deploy-src"),
+              ("bash deploy-src/deploy.sh " + $sha + " " + $registry)
             ]
           }' > params.json
 
