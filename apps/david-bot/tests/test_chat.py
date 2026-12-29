@@ -8,6 +8,7 @@ import pytest
 import david_agent
 import david_store
 import lambda_handler as lh
+import plane_client
 import teams_messages
 from executives import find_executive
 
@@ -171,7 +172,8 @@ def test_a_crash_still_reports_what_was_saved(goals, claude):
 
 
 def test_outsiders_and_other_chats_are_refused(goals, claude, teams):
-    post(message("status", sender="other@example.com"))
+    assert post(message("status", sender="other@example.com")) == "not_allowed"
+    assert post(message("status", sender="other@example.com", group=False)) == "not_allowed"
     assert "executive team" in teams[-1]["text"]
     assert post(message("status")) == "chat_not_registered"
     post(message("private talk", mention=False))
@@ -185,6 +187,74 @@ def test_only_the_owner_sets_up_the_chat(goals, teams):
     assert teams[-1]["attachments"][0]["content"]["type"] == "AdaptiveCard"
     assert post(message("I think ABM is slow", sender=ASHA, mention=False)) == "noted"
     assert "Where we stand" not in teams[-1].get("text", "")
+
+
+@pytest.fixture
+def only_owner_in_plane(monkeypatch):
+    """Plane knows only Sam. CloudFront shows its refusals as the web app's page, with status 200."""
+    answer = plane_client.httpx.request
+
+    def request(method, url, *, headers, **kwargs):
+        if headers["X-Api-Key"] != "sam@example.com":
+            return httpx.Response(200, html="<!doctype html>")
+        return answer(method, url, **kwargs)
+
+    monkeypatch.setattr(plane_client, "resolve_plane_api_credential", lambda email: email)
+    monkeypatch.setattr(plane_client.httpx, "request", request)
+
+
+TABLE = """<p><span itemscope itemtype="http://schema.skype.com/Mention" itemid="0">David</span> save these</p>
+<table><tbody><tr><td>&nbsp;</td><td><p>North</p></td><td>South</td></tr>
+<tr><td>Field</td><td></td><td>$&nbsp;500</td></tr></tbody></table>"""
+
+
+def test_a_table_keeps_its_rows_and_empty_cells(goals, claude, teams):
+    claude.answers = [text("Kept.")]
+    post(message("save these North South Field $ 500", attachments=[{"contentType": "text/html", "content": TABLE}]))
+    assert claude.asked == []  # not the roadmap chat yet
+    post(message("set up this chat"))
+    post(message("save these North South Field $ 500", attachments=[{"contentType": "text/html", "content": TABLE}]))
+    assert "save these\n(empty) | North | South\nField | (empty) | $ 500" in claude.asked[0][0]["content"]
+
+
+def test_anyone_in_the_roadmap_chat_can_change_kept_facts(goals, claude, teams, only_owner_in_plane):
+    post(message("set up this chat"))
+    claude.answers = [call("keep_fact", title="Targets", text="North: 7"), text("Kept.")]
+    post(message("remember this", sender="other@example.com"))
+    [fact] = david_store.list_facts()
+    claude.answers = [call("keep_fact", title="Targets", text="North: 8", id=fact["id"]), text("Updated.")]
+    post(message("it is 8 now", sender="other@example.com"))
+    assert [f["text"] for f in david_store.list_facts()] == ["North: 8"]
+    claude.answers = [call("forget_fact", id=fact["id"]), text("Done.")]
+    post(message("forget it", sender="other@example.com"))
+    assert david_store.list_facts() == []
+
+
+def test_kept_facts_reach_claude_and_its_cards(goals, claude, teams):
+    david_store.save_fact("targets", "Targets", "North: $70,000, South: $50,000")
+    claude.answers = [
+        call("show_visual", title="Targets", blocks=[{"type": "bars", "format": "usd", "items": [{"label": "North", "value": 70000}, {"label": "South", "value": 50000}]}]),
+        text("North is the target."),
+    ]
+    post(message("what is the target?", group=False))
+    assert "North: $70,000" in claude.asked[0][0]["content"]
+    assert teams[-1]["attachments"]
+
+
+@pytest.mark.parametrize("sender", ["other@example.com", ""])
+def test_anyone_in_the_roadmap_chat_can_ask_and_change(goals, claude, teams, only_owner_in_plane, sender):
+    post(message("set up this chat"))
+    assert post(message("status", sender=sender)) == "answered"
+    assert teams[-1]["attachments"]
+    claude.answers = [call("change_date", ticket="1", shift_days=7), text("Moved.")]
+    post(message("push the first a week", sender=sender))
+    assert len(goals.writes) == 1
+
+    claude.answers = [call("draft_plan", cancel_tickets=["1"]), text("Drafted.")]
+    post(message("drop the first", sender=sender))
+    save = teams[-1]["attachments"][-1]["content"]["actions"][0]["data"]
+    post(message("Yes, save this plan", mention=False, value=save, sender=sender))
+    assert len(goals.writes) == 2
 
 
 def test_same_message_twice_is_answered_once(goals, teams):
@@ -205,8 +275,6 @@ def test_save_button_saves_only_its_own_plan(goals, claude, teams):
     old, new = drafted("1"), drafted("2")
     post(message("Yes, save this plan", mention=False, value=old))
     assert goals.writes == [] and "no longer waiting" in teams[-1]["text"]
-    post(message("Yes, save this plan", mention=False, value=new, sender="other@example.com"))
-    assert goals.writes == []
     post(message("Yes, save this plan", mention=False, value=new, sender=ASHA))
     assert len(goals.writes) == 1 and "saved for Asha" in teams[-1]["text"]
 
@@ -241,6 +309,12 @@ def test_monday_posts_status_and_tags_owners_once(goals, chat, teams):
     assert teams[1]["entities"][0]["mentioned"]["id"] == "29:b" and "<at>Asha K</at>" in teams[1]["text"]
     assert lh.run_daily(today=MONDAY)["posted"] == []
     assert len(teams) == 2
+
+
+def test_owners_in_the_chat_are_reminded_without_being_listed(goals, chat, teams, monkeypatch):
+    goals.tickets["t1"]["target_date"] = "2027-01-01"
+    monkeypatch.setenv("DAVID_EXECUTIVES", json.dumps([{"name": "Sam", "teams_email": SAM, "plane_email": "sam@example.com"}]))
+    assert lh.run_daily(today=MONDAY)["posted"] == ["status", "reminder:Asha K"]
 
 
 def test_failed_post_is_released_for_the_retry(goals, chat, teams, monkeypatch):

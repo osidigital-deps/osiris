@@ -74,8 +74,9 @@ class PlaneClient:
         try:
             return resp.json()
         except ValueError as exc:
-            # An unknown API path returns the web app's HTML with status 200.
-            raise PlaneError("Plane sent back something I couldn't read.") from exc
+            # CloudFront swaps Plane's 403 and 404 answers for the web app's page, with status 200.
+            logger.warning("Plane %s %s returned a page instead of data", method, path)
+            raise NoRoadmapAccess("Plane refused that. You may not have access to it, or it no longer exists.") from exc
 
     def get_all(self, path: str, params: dict | None = None) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []

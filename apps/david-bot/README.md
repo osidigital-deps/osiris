@@ -14,7 +14,9 @@ David keeps the 2027 DE Growth Roadmap (Plane project DE27) moving for the execu
 | `split the ABM goal by month from April`  | A proposed plan. Nothing is saved until someone taps **Save this plan** or says yes |
 | `from now on keep my status to two lines` | Remembered for that person                                                          |
 
-He works only for the people in `DAVID_EXECUTIVES`, and reads and changes Plane with each person's own access. He
+Everyone in the roadmap chat can use all of this. In direct messages he answers only the people in `DAVID_EXECUTIVES`. He
+reads and changes Plane with each person's own access. For someone without any, he uses the owner's, so Plane's history
+shows the owner; his logs show who asked. Add people to the roadmap chat with that in mind. He
 cancels tickets but never deletes them. He can't see bookings, revenue, email or CRM.
 
 ## Set up
@@ -46,6 +48,7 @@ cancels tickets but never deletes them. He can't see bookings, revenue, email or
 
    ```bash
    python3 deployments/teams/build_max_package.py --template david-manifest.template.json \
+     --color-png deployments/teams/david-color.png --outline-png deployments/teams/david-outline.png \
      --domain <plane host> --bot-id <bot id> --out deployments/teams/david-teams-app.zip
    ```
 
@@ -55,6 +58,12 @@ cancels tickets but never deletes them. He can't see bookings, revenue, email or
 
 To preview today's status and reminders without posting, send `POST /run` with `Authorization: Bearer
 <DAVID_LAMBDA_AUTH_TOKEN>`. It posts only with the body `{"dry_run": false}`.
+
+## Facts he keeps
+
+Figures the roadmap doesn't hold, such as booking targets, live in his DynamoDB table and never in this public repo.
+Everyone he answers can see them. Any of them adds, replaces or removes one by asking him in Teams: "save these in your
+memory".
 
 ## Code
 

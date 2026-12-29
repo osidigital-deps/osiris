@@ -95,3 +95,14 @@ def test_only_listed_people_are_executives():
     assert find_executive("SAM@corp.example").plane_email == "sam@example.com"
     assert find_executive("someone@example.com") is None
     assert find_executive("") is None
+
+
+def test_either_company_domain_is_the_same_person(monkeypatch):
+    # The Plane account uses a third address, so only the Teams addresses can match.
+    monkeypatch.setenv("MAX_BOT_EMAIL_DOMAIN_ALIASES", "short.example=long.example")
+    monkeypatch.setenv(
+        "DAVID_EXECUTIVES", '[{"name": "Sam", "teams_email": "sam@short.example", "plane_email": "sam@mail.example"}]'
+    )
+    for email in ("sam@short.example", "Sam@long.example"):
+        assert find_executive(email).plane_email == "sam@mail.example"
+    assert find_executive("sam@other.example") is None

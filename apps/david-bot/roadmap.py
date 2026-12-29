@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from executives import Person, owner
 from plane_client import NoRoadmapAccess, PlaneClient, PlaneError
 
 STALE_DAYS = 42
@@ -85,6 +86,22 @@ class Roadmap:
     @property
     def path(self) -> str:
         return f"/projects/{self.project_id}"
+
+    @classmethod
+    def load_for(cls, person: Person) -> Roadmap:
+        """The roadmap with this person's own access or, if they have none, with David's owner's.
+
+        The owner chose this: everyone David answers can read and change the roadmap.
+        """
+        reader = owner()
+        # Teams doesn't always give an email, and Plane can't sign anyone in without one.
+        if person.plane_email or reader is None:
+            try:
+                return cls.load(person.plane_email)
+            except NoRoadmapAccess:
+                if reader is None or reader.plane_email == person.plane_email:
+                    raise
+        return cls.load(reader.plane_email)
 
     @classmethod
     def load(cls, plane_email: str) -> Roadmap:

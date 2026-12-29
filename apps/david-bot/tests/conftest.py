@@ -2,6 +2,7 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 APPS = Path(__file__).resolve().parents[2]
@@ -11,7 +12,8 @@ sys.path[:0] = [str(APPS / "david-bot"), str(APPS / "max-bot")]
 import context_store  # noqa: E402
 import david_store  # noqa: E402
 import roadmap  # noqa: E402
-from plane_client import PlaneClient  # noqa: E402
+import plane_client  # noqa: E402
+from plane_client import NoAnswer, PlaneError  # noqa: E402
 
 SAM = "sam@example.com"
 MEMBERS = [
@@ -82,7 +84,19 @@ class FakePlane:
 @pytest.fixture
 def plane(monkeypatch):
     fake = FakePlane()
-    monkeypatch.setattr(PlaneClient, "request", lambda self, m, p, *, params=None, body=None: fake.request(m, p, params, body))
+
+    def respond(method, url, *, params=None, json=None, **_):
+        try:
+            data = fake.request(method, url.split("/workspaces/test", 1)[1], params, json)
+        except NoAnswer as exc:
+            raise httpx.ConnectError("no answer") from exc
+        except PlaneError:
+            return httpx.Response(500)
+        return httpx.Response(200, json=data)
+
+    monkeypatch.setenv("PLANE_WORKSPACE_SLUG", "test")
+    monkeypatch.setenv("MAX_BOT_SERVICE_TOKEN", "test")
+    monkeypatch.setattr(plane_client.httpx, "request", respond)
     return fake
 
 

@@ -119,3 +119,12 @@ packages/i18n/src/types/keys.generated.ts
 
 # Local security notes (not for version control)
 /security/
+
+# Private settings for the Teams bots and other env files; examples stay in the repo
+.env.*
+!.env.example
+*.env
+!variables.env
+env.txt
+*_env.txt
+*.env.txt

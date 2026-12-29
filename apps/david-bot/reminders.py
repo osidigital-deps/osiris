@@ -6,7 +6,7 @@ import datetime as dt
 from collections import defaultdict
 
 from card_parts import literal
-from executives import Executive
+from executives import Person
 from roadmap import Roadmap, Ticket, format_day
 
 MAX_LINES = 10
@@ -35,10 +35,10 @@ def needs_reminder(due: dt.date, today: dt.date) -> bool:
     )
 
 
-def pick_reminders(roadmap: Roadmap, executives: list[Executive], today: dt.date) -> list[tuple[Executive, list[Ticket]]]:
-    """One entry per executive with something to chase. Owners who aren't executives are left alone."""
-    by_email = {person.plane_email: person for person in executives}
-    picked: dict[Executive, list[Ticket]] = defaultdict(list)
+def pick_reminders(roadmap: Roadmap, people: list[Person], today: dt.date) -> list[tuple[Person, list[Ticket]]]:
+    """One entry per person with something to chase. Ticket owners who aren't in `people` are left alone."""
+    by_email = {person.plane_email: person for person in people}
+    picked: dict[Person, list[Ticket]] = defaultdict(list)
     for ticket in roadmap.tickets:
         if not ticket.is_open or not ticket.due or not needs_reminder(ticket.due, today):
             continue

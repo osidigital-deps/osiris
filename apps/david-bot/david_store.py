@@ -1,5 +1,5 @@
 """What David remembers besides recent messages: his group chat, plans waiting for a yes,
-people's preferences, and jobs already done.
+people's preferences, facts he was asked to keep, and jobs already done.
 
 Uses the same DynamoDB table as context_store (conversation_id + ts_id). Without CONTEXT_TABLE_NAME it keeps
 everything in memory, for tests and local runs. Unlike chat history, a storage error here is raised: losing a plan
@@ -16,6 +16,7 @@ from typing import Any
 CHATS_PK = "__DAVID_CHATS__"
 PLANS_PK = "__DAVID_PLANS__"
 CLAIMS_PK = "__DAVID_CLAIMS__"
+FACTS_PK = "__DAVID_FACTS__"
 PLAN_DAYS = 3
 CLAIM_DAYS = 3
 
@@ -125,6 +126,19 @@ def release(key: str) -> None:
         _memory.pop((CLAIMS_PK, key), None)
     else:
         table.delete_item(Key={"conversation_id": CLAIMS_PK, "ts_id": key})
+
+
+def list_facts() -> list[dict[str, Any]]:
+    """Facts the roadmap doesn't hold, such as booking targets: {"id", "title", "text"}. Everyone David answers can see them."""
+    return _list(FACTS_PK)
+
+
+def save_fact(fact_id: str, title: str, text: str) -> None:
+    _put(FACTS_PK, fact_id, {"id": fact_id, "title": title, "text": text})
+
+
+def remove_fact(fact_id: str) -> None:
+    _take(FACTS_PK, fact_id)
 
 
 def _preferences_pk(plane_email: str) -> str:

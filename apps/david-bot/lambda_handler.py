@@ -23,7 +23,7 @@ import httpx
 import david_store
 from context_store import get_recent_messages, record_message
 from david_agent import Answer, run_david, save_plan_by_button
-from executives import Executive, find_executive, load_executives, owner
+from executives import Person, chat_member, find_executive, load_executives, owner
 from plane_client import PlaneError
 from reminders import pick_reminders, reminder_text
 from roadmap import Roadmap, status_facts, today_ist
@@ -91,14 +91,46 @@ def _is_for_david(activity: dict[str, Any]) -> bool:
     )
 
 
+def _with_tables(activity: dict[str, Any]) -> str:
+    """A message holding a table, one line per row with empty cells kept. Teams' plain text runs the cells together."""
+    html = next(
+        (
+            str(a.get("content"))
+            for a in activity.get("attachments") or []
+            if a.get("contentType") == "text/html" and "<table" in str(a.get("content")).lower()
+        ),
+        "",
+    )
+    html = re.sub(r"<blockquote.*?</blockquote>", " ", html, flags=re.I | re.S)
+    if "<table" not in html.lower():
+        return ""
+    bot_name = re.escape(str((activity.get("recipient") or {}).get("name") or "David"))
+    html = re.sub(rf"<span[^>]*schema\.skype\.com/Mention[^>]*>{bot_name}</span>", " ", html, flags=re.I)
+
+    def lines(table: str) -> str:
+        rows = re.findall(r"<tr.*?</tr>", table, flags=re.I | re.S)
+        cells = [re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", row, flags=re.I | re.S) for row in rows]
+        return "".join("\n" + " | ".join(_one_line(cell) or "(empty)" for cell in row) for row in cells) + "\n"
+
+    parts = re.split(r"(<table.*?</table>)", html, flags=re.I | re.S)
+    out = [lines(p) if p.lower().startswith("<table") else _one_line(p) for p in parts]
+    return "".join(out).strip()
+
+
+def _one_line(html: str) -> str:
+    return re.sub(r"\s+", " ", strip_html(html)).strip()
+
+
 def _message_text(activity: dict[str, Any]) -> str:
     """The message without David's own mention. Other people's names stay: 'give it to Asha' needs them."""
+    if table := _with_tables(activity):
+        return table
     text = str(activity.get("text") or "")
     bot_id = (activity.get("recipient") or {}).get("id")
     for entity in activity.get("entities") or []:
         if entity.get("type") == "mention" and (entity.get("mentioned") or {}).get("id") == bot_id:
             text = text.replace(str(entity.get("text") or ""), "")
-    return re.sub(r"\s+", " ", strip_html(text)).strip()
+    return _one_line(text)
 
 
 def _answer(activity: dict[str, Any]) -> str:
@@ -109,14 +141,17 @@ def _answer(activity: dict[str, Any]) -> str:
     def reply(text: str) -> None:
         _reply(activity, Answer(text))
 
-    person = find_executive(get_teams_member_email(activity, *credentials))
+    in_group = conversation_type in GROUP_TYPES
+    email = get_teams_member_email(activity, *credentials)
+    person = find_executive(email)
+    if person is None and in_group and david_store.is_registered(conversation_id):
+        person = chat_member(str((activity.get("from") or {}).get("name") or ""), email)
     if person is None:
-        reply("I only work with the DE Growth Roadmap executive team.")
-        return "not_executive"
+        reply("I only answer the DE Growth Roadmap executive team, and people in their roadmap chat.")
+        return "not_allowed"
 
     message = _message_text(activity)
     command = re.sub(r"[^a-z ]", "", message.lower()).strip()
-    in_group = conversation_type in GROUP_TYPES
     is_owner = person == owner()
 
     if in_group and is_owner and SETUP.match(command):
@@ -153,7 +188,7 @@ def _answer(activity: dict[str, Any]) -> str:
         if plan_id:
             answer = save_plan_by_button(person, conversation_id, plan_id)
         elif STATUS.match(command):
-            answer = Answer("", [status_card(status_facts(Roadmap.load(person.plane_email), today_ist()))])
+            answer = Answer("", [status_card(status_facts(Roadmap.load_for(person), today_ist()))])
         else:
             answer = run_david(person, message, history, conversation_id)
     except PlaneError as exc:
@@ -227,8 +262,9 @@ def _chat_members(chat: dict[str, Any]) -> dict[str, dict[str, str]]:
     resp.raise_for_status()
     members = {}
     for member in resp.json():
-        person = find_executive(member.get("email") or member.get("userPrincipalName") or "")
-        if person:
+        email = member.get("email") or member.get("userPrincipalName") or ""
+        person = find_executive(email) or chat_member(member.get("name") or "", email)
+        if person.plane_email:
             members[person.plane_email] = {"id": member["id"], "name": member.get("name") or person.name}
     return members
 
@@ -242,7 +278,7 @@ def _post_status(chat: dict[str, Any], built: dict[str, Any]) -> None:
     record_message(chat["conversation_id"], "David", built["text"])
 
 
-def _post_reminder(chat: dict, members: dict, person: Executive, tickets: list, today: dt.date) -> None:
+def _post_reminder(chat: dict, members: dict, person: Person, tickets: list, today: dt.date) -> None:
     # Plain text, not a card: a tag in the message itself is what notifies people.
     member = members.get(person.plane_email)
     greeting = f"<at>{member['name']}</at>" if member else person.name
@@ -260,9 +296,9 @@ def run_daily(*, dry_run: bool = False, today: dt.date | None = None) -> dict[st
     if today.weekday() > 4 and not dry_run:
         return {"date": today.isoformat(), "posted": [], "failed": []}
     roadmap = Roadmap.load(reader.plane_email)
-    reminders = pick_reminders(roadmap, load_executives(), today)
     built = status_card(status_facts(roadmap, today))
     if dry_run:
+        reminders = pick_reminders(roadmap, load_executives(), today)
         return {
             "date": today.isoformat(),
             "status_day": today.weekday() == 0,
@@ -290,14 +326,15 @@ def run_daily(*, dry_run: bool = False, today: dt.date | None = None) -> dict[st
     for chat in david_store.registered_chats():
         if today.weekday() == 0:
             once("status", chat, lambda: _post_status(chat, built))
-        if not reminders:
-            continue
         try:
             members = _chat_members(chat)
         except Exception:
             logger.exception("Could not read the chat's members, so reminders go out without tags")
             members = {}
-        for person, tickets in reminders:
+        people = load_executives()
+        listed = {person.plane_email for person in people}
+        people += [Person(m["name"], "", email) for email, m in members.items() if email not in listed]
+        for person, tickets in pick_reminders(roadmap, people, today):
             once(f"reminder:{person.name}", chat, lambda: _post_reminder(chat, members, person, tickets, today))
     return {"date": today.isoformat(), "posted": posted, "failed": failed}
 
