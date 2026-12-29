@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Max Microsoft Teams app package (.zip) from max-manifest.template.json."""
+"""Build a Microsoft Teams app package (.zip) for Max, or for David with --template david-manifest.template.json."""
 
 from __future__ import annotations
 
@@ -20,9 +20,10 @@ def build_max_package(
     out_path: Path,
     color_png: Path | None = None,
     outline_png: Path | None = None,
+    template_name: str = "max-manifest.template.json",
 ) -> Path:
     domain_clean = domain.strip().removeprefix("https://").removeprefix("http://").rstrip("/")
-    template = (TEAMS_DIR / "max-manifest.template.json").read_text(encoding="utf-8")
+    template = (TEAMS_DIR / template_name).read_text(encoding="utf-8")
     rendered = (
         template.replace("${OSIRIS_DOMAIN}", domain_clean)
         .replace("${TEAMS_BOT_APP_ID}", bot_id.strip())
@@ -45,6 +46,7 @@ def main() -> None:
     parser.add_argument("--bot-id", required=True, help="Max Microsoft Bot ID UUID")
     parser.add_argument("--app-id", default=str(uuid.uuid4()), help="Teams App ID UUID")
     parser.add_argument("--version", default="1.0.0", help="App manifest version")
+    parser.add_argument("--template", default="max-manifest.template.json", help="Manifest template in this folder")
     parser.add_argument("--color-png", default="", help="Optional custom 192x192 color.png path")
     parser.add_argument("--outline-png", default="", help="Optional custom 32x32 outline.png path")
     parser.add_argument(
@@ -61,8 +63,9 @@ def main() -> None:
         Path(args.out),
         Path(args.color_png) if args.color_png else None,
         Path(args.outline_png) if args.outline_png else None,
+        args.template,
     )
-    print(f"Built Max Teams package: {out}")
+    print(f"Built Teams package: {out} (app ID {args.app_id})")
 
 
 if __name__ == "__main__":

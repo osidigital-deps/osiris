@@ -1,0 +1,261 @@
+import datetime as dt
+import json
+from types import SimpleNamespace as NS
+
+import httpx
+import pytest
+
+import david_agent
+import david_store
+import lambda_handler as lh
+import teams_messages
+from executives import find_executive
+
+BOT = {"id": "28:david", "name": "David"}
+CHAT = "19:roadmap@thread.v2"
+SAM, ASHA = "sam@corp.example", "asha@example.com"
+
+
+def text(words):
+    return NS(stop_reason="end_turn", content=[NS(type="text", text=words)])
+
+
+def call(name, **args):
+    return NS(stop_reason="tool_use", content=[NS(type="tool_use", id=f"id-{name}", name=name, input=args)])
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """Queue what Claude answers; `claude.asked` keeps the messages it was sent."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    state = NS(answers=[], asked=[])
+
+    def fake(**kwargs):
+        state.asked.append(list(kwargs["messages"]))
+        return state.answers.pop(0), "model"
+
+    monkeypatch.setattr(david_agent, "_call_anthropic_with_fallback", fake)
+    return state
+
+
+@pytest.fixture
+def teams(monkeypatch):
+    sent = []
+    monkeypatch.setattr(teams_messages, "send_teams_activity", lambda url, conv, payload, *a, **k: sent.append(payload))
+    monkeypatch.setattr(lh, "send_typing_indicator", lambda *a, **k: None)
+    monkeypatch.setattr(lh, "get_teams_member_email", lambda activity, *a: activity["from"]["email"])
+    monkeypatch.setattr(lh, "verify_bot_framework_jwt", lambda **k: {})
+    for name in ("APP_ID", "APP_PASSWORD", "TENANT_ID"):
+        monkeypatch.setenv(f"TEAMS_BOT_{name}", "test")
+    return sent
+
+
+@pytest.fixture
+def goals(plane):
+    plane.goal("g1", "3.1 ABM", lead="u2")
+    for number in range(1, 6):
+        plane.ticket(number, "g1", name=f"ABM: company {number}", target_date="2027-06-30", lead="u2")
+    return plane
+
+
+_ids = iter(range(1000))
+
+
+def message(words, sender=SAM, group=True, mention=True, **extra):
+    return {
+        "type": "message", "id": f"m{next(_ids)}", "serviceUrl": "https://smba.trafficmanager.net/in/",
+        "from": {"id": f"29:{sender}", "name": sender.split("@")[0], "email": sender}, "recipient": BOT,
+        "conversation": {"id": CHAT, "conversationType": "groupChat" if group else "personal"},
+        "text": f"<at>David</at> {words}" if mention else words,
+        "entities": [{"type": "mention", "text": "<at>David</at>", "mentioned": BOT}] if mention else [], **extra,
+    }  # fmt: skip
+
+
+def post(activity):
+    event = {"requestContext": {"http": {"method": "POST", "path": "/teams/bot"}}, "body": json.dumps(activity)}
+    return json.loads(lh.handler(event)["body"])["status"]
+
+
+def ask(words, person=SAM):
+    return david_agent.run_david(find_executive(person), words, [], CHAT)
+
+
+def card_text(answer):
+    return answer.cards[-1]["text"]
+
+
+# ── The conversation ──
+
+
+def test_plan_needs_a_yes_in_a_later_message(goals, claude):
+    draft = call("draft_schedule", goal="ABM", first_month="2027-07", per_month=2)
+    claude.answers = [draft, call("apply_plan"), text("Here is a split.")]
+    answer = ask("yes, plan them two a month")
+    assert goals.writes == []
+    assert "Proposed plan" in card_text(answer) and "Nothing is saved yet" in card_text(answer)
+    assert answer.cards[-1]["content"]["actions"][0]["title"] == "Save this plan"
+
+    claude.answers = [call("apply_plan"), text("Not yet.")]
+    ask("yes but make it three")
+    assert goals.writes == []
+
+    claude.answers = [call("apply_plan"), text("Done.")]
+    answer = ask("yes", ASHA)
+    assert len(goals.writes) == 5 and answer.cards[-1]["content"]["fallbackText"] == "Saved"
+
+    claude.answers = [call("apply_plan"), text("Nothing is waiting.")]
+    ask("yes")
+    assert len(goals.writes) == 5
+
+
+def test_half_failed_plan_keeps_the_rest(goals, claude):
+    claude.answers = [call("draft_plan", cancel_tickets=["1", "2"]), text("Drafted.")]
+    ask("drop two")
+    goals.fail_on = lambda m, p: lh.PlaneError("down") if m == "PATCH" and "/t2/" in p else None
+    claude.answers = [call("apply_plan"), text("One is left.")]
+    answer = ask("go ahead")
+    assert "**Saved**\n- [DE27-1" in answer.text and "**Not saved**\n- [DE27-2" in answer.text
+    goals.fail_on = None
+    claude.answers = [call("apply_plan"), text("Done.")]
+    ask("yes")
+    assert goals.tickets["t2"]["state"] == "s-canc"
+
+
+def test_at_most_three_changes_without_asking(goals, claude):
+    claude.answers = [call("change_date", ticket=str(n), shift_days=7) for n in range(1, 5)] + [text("Moved.")]
+    answer = ask("push them a week")
+    assert len(goals.writes) == 3
+    assert "30 Jun 2027 → 7 Jul 2027" in answer.in_words
+
+
+def test_update_and_done(goals, claude):
+    claude.answers = [call("add_update", ticket="1", update="Signed", done=True), text("Noted.")]
+    answer = ask("the first ABM is signed")
+    assert goals.tickets["t1"]["state"] == "s-done" and "Update saved" in answer.text
+
+
+def test_figures_go_on_a_card_and_must_be_real(goals, claude):
+    table = "| Goal | Open |\n|---|---|\n| ABM | 5 |"
+    bars = {"type": "bars", "heading": "Open tickets", "items": [{"label": "ABM", "value": 77}]}
+    good = {**bars, "items": [{"label": "ABM", "value": 5}]}
+    claude.answers = [
+        call("get_status"),
+        text(table),
+        call("show_visual", title="Open work", blocks=[bars]),
+        call("show_visual", title="Open work", blocks=[good]),
+        text("Five are open."),
+    ]
+    answer = ask("how much is open?")
+    assert answer.text == "Five are open." and len(answer.cards) == 1
+    assert "77" in claude.asked[-2][-1]["content"][0]["content"]
+    assert "ABM 5" in answer.cards[0]["text"] or "ABM · 5" in answer.cards[0]["text"]
+
+
+def test_preferences_belong_to_one_person(goals, claude):
+    claude.answers = [call("my_preferences", action="save", about="status", preference="Two lines only"), text("Ok.")]
+    ask("from now on two lines only")
+    claude.answers = [text("Fine."), text("Fine.")]
+    ask("status?")
+    ask("status?", ASHA)
+    assert "Two lines only" in claude.asked[-2][0]["content"]
+    assert "Two lines only" not in claude.asked[-1][0]["content"]
+
+
+def test_a_crash_still_reports_what_was_saved(goals, claude):
+    claude.answers = [call("set_owner", ticket="1", person="Sam")]  # then the queue is empty and it raises
+    answer = ask("give the first to Sam")
+    assert "Something went wrong" in answer.text and "owner Asha K → Sam D" in answer.text
+
+
+# ── Teams ──
+
+
+def test_outsiders_and_other_chats_are_refused(goals, claude, teams):
+    post(message("status", sender="other@example.com"))
+    assert "executive team" in teams[-1]["text"]
+    assert post(message("status")) == "chat_not_registered"
+    post(message("private talk", mention=False))
+    assert lh.get_recent_messages(CHAT) == []
+
+
+def test_only_the_owner_sets_up_the_chat(goals, teams):
+    assert post(message("set up this chat", sender=ASHA)) == "chat_not_registered"
+    assert post(message("set up this chat")) == "chat_registered"
+    assert post(message("status", sender=ASHA)) == "answered"
+    assert teams[-1]["attachments"][0]["content"]["type"] == "AdaptiveCard"
+    assert post(message("I think ABM is slow", sender=ASHA, mention=False)) == "noted"
+    assert "Where we stand" not in teams[-1].get("text", "")
+
+
+def test_same_message_twice_is_answered_once(goals, teams):
+    activity = message("status", group=False, mention=False)
+    assert post(activity) == "answered"
+    assert post(activity) == "duplicate"
+    assert len(teams) == 1
+
+
+def test_save_button_saves_only_its_own_plan(goals, claude, teams):
+    post(message("set up this chat"))
+
+    def drafted(ticket):
+        claude.answers = [call("draft_plan", cancel_tickets=[ticket]), text("Drafted.")]
+        post(message(f"drop {ticket}"))
+        return teams[-1]["attachments"][-1]["content"]["actions"][0]["data"]
+
+    old, new = drafted("1"), drafted("2")
+    post(message("Yes, save this plan", mention=False, value=old))
+    assert goals.writes == [] and "no longer waiting" in teams[-1]["text"]
+    post(message("Yes, save this plan", mention=False, value=new, sender="other@example.com"))
+    assert goals.writes == []
+    post(message("Yes, save this plan", mention=False, value=new, sender=ASHA))
+    assert len(goals.writes) == 1 and "saved for Asha" in teams[-1]["text"]
+
+
+def test_refused_card_is_sent_as_text(goals, teams, monkeypatch):
+    sent = []
+
+    def send(url, conv, payload, *a, **k):
+        if payload.get("attachments"):
+            raise httpx.HTTPStatusError("no", request=httpx.Request("POST", url), response=httpx.Response(400))
+        sent.append(payload)
+
+    monkeypatch.setattr(teams_messages, "send_teams_activity", send)
+    post(message("status", group=False, mention=False))
+    assert "DE Growth Roadmap: 1 on track" in sent[0]["text"]
+
+
+# ── The schedule ──
+
+MONDAY = dt.date(2027, 1, 4)
+
+
+@pytest.fixture
+def chat(teams, monkeypatch):
+    david_store.register_chat({"conversation_id": CHAT, "service_url": "https://smba.trafficmanager.net/in/", "bot": BOT})
+    monkeypatch.setattr(lh, "_chat_members", lambda chat: {ASHA: {"id": "29:b", "name": "Asha K"}})
+
+
+def test_monday_posts_status_and_tags_owners_once(goals, chat, teams):
+    goals.tickets["t1"]["target_date"] = "2027-01-01"
+    assert lh.run_daily(today=MONDAY)["posted"] == ["status", "reminder:Asha"]
+    assert teams[1]["entities"][0]["mentioned"]["id"] == "29:b" and "<at>Asha K</at>" in teams[1]["text"]
+    assert lh.run_daily(today=MONDAY)["posted"] == []
+    assert len(teams) == 2
+
+
+def test_failed_post_is_released_for_the_retry(goals, chat, teams, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("Teams is down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(teams_messages, "send_teams_activity", broken)
+        assert lh.run_daily(today=MONDAY)["failed"] == ["status"]
+    assert lh.run_daily(today=MONDAY)["posted"] == ["status"]
+
+
+def test_run_route_needs_the_token_and_previews_by_default(goals, chat, teams, monkeypatch):
+    monkeypatch.setenv("DAVID_LAMBDA_AUTH_TOKEN", "secret")
+    event = {"requestContext": {"http": {"method": "POST", "path": "/run"}}, "body": "{}"}
+    assert lh.handler(event)["statusCode"] == 401
+    result = lh.handler({**event, "headers": {"Authorization": "Bearer secret"}})
+    assert "DE Growth Roadmap" in json.loads(result["body"])["status"] and teams == []

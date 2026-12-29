@@ -1,0 +1,347 @@
+"""AWS Lambda entrypoint for David, the DE Growth Roadmap bot.
+
+- POST /teams/bot : Teams webhook. Checks the Bot Framework token, then answers in a second, asynchronous run.
+- POST /run       : token-protected preview or manual run of the scheduled job ({"dry_run": true}).
+- GET  /health
+- {"_david_daily": true} from EventBridge, weekdays 9:30 AM IST: Monday status and reminders.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hmac
+import json
+import logging
+import os
+import re
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+import david_store
+from context_store import get_recent_messages, record_message
+from david_agent import Answer, run_david, save_plan_by_button
+from executives import Executive, find_executive, load_executives, owner
+from plane_client import PlaneError
+from reminders import pick_reminders, reminder_text
+from roadmap import Roadmap, status_facts, today_ist
+from status_card import SAVE_PLAN, status_card
+from teams_auth import (
+    TeamsAuthError,
+    acquire_oauth_token,
+    get_teams_member_email,
+    is_trusted_service_url,
+    send_typing_indicator,
+    strip_html,
+    verify_bot_framework_jwt,
+)
+from teams_messages import send_message, teams_credentials
+
+logger = logging.getLogger("david_bot")
+logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO"))
+
+GROUP_TYPES = ("groupchat", "channel")
+SETUP = re.compile(r"^(set ?up|use|start in) this chat$")
+STOP = re.compile(r"^(leave|stop in) this chat$")
+STATUS = re.compile(r"^(roadmap )?status( report| update)?$")
+
+
+def _json(status: int, body: dict[str, Any]) -> dict[str, Any]:
+    return {"statusCode": status, "headers": {"Content-Type": "application/json"}, "body": json.dumps(body)}
+
+
+def _conversation(activity: dict[str, Any]) -> tuple[str, str]:
+    conversation = activity.get("conversation") or {}
+    return str(conversation.get("id") or ""), str(conversation.get("conversationType") or "personal").lower()
+
+
+def _tapped_plan(activity: dict[str, Any]) -> str:
+    """The plan whose Save button was tapped, if this message is that tap."""
+    value = activity.get("value")
+    return str(value.get("plan_id") or "") if isinstance(value, dict) and value.get("david") == SAVE_PLAN else ""
+
+
+def _reply(activity: dict[str, Any], answer: Answer) -> None:
+    send_message(
+        service_url=str(activity.get("serviceUrl") or ""),
+        conversation_id=_conversation(activity)[0],
+        bot=activity.get("recipient") or {},
+        text=answer.text,
+        cards=answer.cards,
+        reply_to_id=str(activity.get("id") or ""),
+    )
+
+
+def _is_for_david(activity: dict[str, Any]) -> bool:
+    """Mentioned, a button on his card, or a Teams reply that quotes one of his messages."""
+    if _tapped_plan(activity):
+        return True
+    bot_id = str((activity.get("recipient") or {}).get("id") or "").lower()
+    if not bot_id:
+        return False
+    for entity in activity.get("entities") or []:
+        if entity.get("type") == "mention" and str((entity.get("mentioned") or {}).get("id") or "").lower() == bot_id:
+            return True
+    return any(
+        f'itemid="{bot_id}"' in str(attachment.get("content") or "").lower()
+        for attachment in activity.get("attachments") or []
+        if attachment.get("contentType") == "text/html"
+    )
+
+
+def _message_text(activity: dict[str, Any]) -> str:
+    """The message without David's own mention. Other people's names stay: 'give it to Asha' needs them."""
+    text = str(activity.get("text") or "")
+    bot_id = (activity.get("recipient") or {}).get("id")
+    for entity in activity.get("entities") or []:
+        if entity.get("type") == "mention" and (entity.get("mentioned") or {}).get("id") == bot_id:
+            text = text.replace(str(entity.get("text") or ""), "")
+    return re.sub(r"\s+", " ", strip_html(text)).strip()
+
+
+def _answer(activity: dict[str, Any]) -> str:
+    """Handle one message that is meant for David."""
+    credentials = teams_credentials()
+    conversation_id, conversation_type = _conversation(activity)
+
+    def reply(text: str) -> None:
+        _reply(activity, Answer(text))
+
+    person = find_executive(get_teams_member_email(activity, *credentials))
+    if person is None:
+        reply("I only work with the DE Growth Roadmap executive team.")
+        return "not_executive"
+
+    message = _message_text(activity)
+    command = re.sub(r"[^a-z ]", "", message.lower()).strip()
+    in_group = conversation_type in GROUP_TYPES
+    is_owner = person == owner()
+
+    if in_group and is_owner and SETUP.match(command):
+        recipient = activity.get("recipient") or {}
+        david_store.register_chat(
+            {
+                "conversation_id": conversation_id,
+                "service_url": str(activity.get("serviceUrl") or ""),
+                "bot": {"id": recipient.get("id"), "name": recipient.get("name") or "David"},
+            }
+        )
+        reply(
+            "I'll use this chat for the DE Growth Roadmap. You'll get a status every Monday at 9:30 AM IST, "
+            "and I'll tag owners on weekdays when something is due or late."
+        )
+        return "chat_registered"
+    if in_group and not david_store.is_registered(conversation_id):
+        name = getattr(owner(), "name", "My owner")
+        reply(f"This isn't the roadmap chat. {name} can say **set up this chat** to use me here.")
+        return "chat_not_registered"
+    if in_group and is_owner and STOP.match(command):
+        david_store.unregister_chat(conversation_id)
+        reply("I've stopped using this chat. No more status posts or reminders here.")
+        return "chat_unregistered"
+    plan_id = _tapped_plan(activity)
+    if not message and not plan_id:
+        reply("Ask me where the roadmap stands, give me an update, or tell me what to move.")
+        return "help"
+
+    send_typing_indicator(activity, *credentials)
+    try:
+        history = get_recent_messages(conversation_id, limit=25)
+        record_message(conversation_id, person.name, message, message_id=str(activity.get("id") or ""))
+        if plan_id:
+            answer = save_plan_by_button(person, conversation_id, plan_id)
+        elif STATUS.match(command):
+            answer = Answer("", [status_card(status_facts(Roadmap.load(person.plane_email), today_ist()))])
+        else:
+            answer = run_david(person, message, history, conversation_id)
+    except PlaneError as exc:
+        reply(str(exc))
+        return "plane_error"
+    # What the cards say is part of the reply, so David remembers it for the next question.
+    record_message(conversation_id, "David", answer.in_words)
+    _reply(activity, answer)
+    return "answered"
+
+
+def _process_activity(activity: dict[str, Any]) -> dict[str, Any]:
+    if not david_store.claim(f"message:{_conversation(activity)[0]}:{activity.get('id')}"):
+        return {"status": "duplicate"}
+    try:
+        return {"status": _answer(activity)}
+    except Exception:
+        # Raising would make Lambda run the whole message again, and its changes may already be saved.
+        logger.exception("Message failed")
+        _reply(activity, Answer("Something went wrong on my side. Check the roadmap before you ask again."))
+        return {"status": "error"}
+
+
+def _handle_webhook(headers: dict[str, str], activity: dict[str, Any], context: Any) -> dict[str, Any]:
+    app_id, app_password, tenant_id = teams_credentials()
+    if not (app_id and app_password and tenant_id):
+        return _json(503, {"error": "Teams credentials are not configured"})
+    try:
+        verify_bot_framework_jwt(
+            auth_header=headers.get("authorization", ""),
+            app_id=app_id,
+            expected_tenant_id=tenant_id,
+            activity_tenant_id=str(((activity.get("channelData") or {}).get("tenant") or {}).get("id") or ""),
+        )
+    except TeamsAuthError as exc:
+        return _json(401, {"error": str(exc)})
+
+    if str(activity.get("type") or "").lower() != "message":
+        return _json(200, {"status": "ignored"})
+
+    conversation_id, conversation_type = _conversation(activity)
+    if conversation_type in GROUP_TYPES and not _is_for_david(activity):
+        # Keep the discussion for context, but only in the roadmap chat.
+        text = _message_text(activity)
+        if text and david_store.is_registered(conversation_id):
+            sender = str((activity.get("from") or {}).get("name") or "Someone")
+            record_message(conversation_id, sender, text, message_id=str(activity.get("id") or ""))
+        return _json(200, {"status": "noted"})
+
+    # Teams gives up after 15 seconds, so answer from a second run of this function.
+    function_name = getattr(context, "function_name", "")
+    if function_name:
+        import boto3
+
+        boto3.client("lambda", region_name=os.environ.get("AWS_REGION") or "ap-south-1").invoke(
+            FunctionName=function_name,
+            InvocationType="Event",
+            Payload=json.dumps({"_david_activity": activity}).encode(),
+        )
+        return _json(200, {"status": "accepted"})
+    return _json(200, _process_activity(activity))
+
+
+def _chat_members(chat: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Teams people in the chat by plane_email, so reminders can tag them."""
+    if not is_trusted_service_url(chat["service_url"]):
+        raise TeamsAuthError("Untrusted serviceUrl")
+    token = acquire_oauth_token(*teams_credentials())
+    url = f"{chat['service_url'].rstrip('/')}/v3/conversations/{quote(chat['conversation_id'], safe='')}/members"
+    resp = httpx.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=15.0)
+    resp.raise_for_status()
+    members = {}
+    for member in resp.json():
+        person = find_executive(member.get("email") or member.get("userPrincipalName") or "")
+        if person:
+            members[person.plane_email] = {"id": member["id"], "name": member.get("name") or person.name}
+    return members
+
+
+def _post(chat: dict[str, Any], **message: Any) -> None:
+    send_message(service_url=chat["service_url"], conversation_id=chat["conversation_id"], bot=chat["bot"], **message)
+
+
+def _post_status(chat: dict[str, Any], built: dict[str, Any]) -> None:
+    _post(chat, cards=[built])
+    record_message(chat["conversation_id"], "David", built["text"])
+
+
+def _post_reminder(chat: dict, members: dict, person: Executive, tickets: list, today: dt.date) -> None:
+    # Plain text, not a card: a tag in the message itself is what notifies people.
+    member = members.get(person.plane_email)
+    greeting = f"<at>{member['name']}</at>" if member else person.name
+    text = reminder_text(greeting, tickets, today)
+    _post(chat, text=text, entities=[{"type": "mention", "text": greeting, "mentioned": member}] if member else None)
+    record_message(chat["conversation_id"], "David", text.replace(greeting, person.name))
+
+
+def run_daily(*, dry_run: bool = False, today: dt.date | None = None) -> dict[str, Any]:
+    """Post the Monday status and today's reminders. A dry run returns the text and posts nothing."""
+    today = today or today_ist()
+    reader = owner()
+    if reader is None:
+        raise RuntimeError("DAVID_OWNER_EMAIL must be one of DAVID_EXECUTIVES")
+    if today.weekday() > 4 and not dry_run:
+        return {"date": today.isoformat(), "posted": [], "failed": []}
+    roadmap = Roadmap.load(reader.plane_email)
+    reminders = pick_reminders(roadmap, load_executives(), today)
+    built = status_card(status_facts(roadmap, today))
+    if dry_run:
+        return {
+            "date": today.isoformat(),
+            "status_day": today.weekday() == 0,
+            "status": built["text"],
+            "status_card": built["content"],
+            "reminders": [reminder_text(person.name, tickets, today) for person, tickets in reminders],
+            "chats": len(david_store.registered_chats()),
+        }
+
+    posted: list[str] = []
+    failed: list[str] = []
+
+    def once(label: str, chat: dict[str, Any], send: Any) -> None:
+        key = f"daily:{today.isoformat()}:{chat['conversation_id']}:{label}"
+        if not david_store.claim(key):
+            return
+        try:
+            send()
+            posted.append(label)
+        except Exception:
+            logger.exception("Could not post %s", label)
+            david_store.release(key)
+            failed.append(label)
+
+    for chat in david_store.registered_chats():
+        if today.weekday() == 0:
+            once("status", chat, lambda: _post_status(chat, built))
+        if not reminders:
+            continue
+        try:
+            members = _chat_members(chat)
+        except Exception:
+            logger.exception("Could not read the chat's members, so reminders go out without tags")
+            members = {}
+        for person, tickets in reminders:
+            once(f"reminder:{person.name}", chat, lambda: _post_reminder(chat, members, person, tickets, today))
+    return {"date": today.isoformat(), "posted": posted, "failed": failed}
+
+
+def _handle_run(headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+    expected = (os.environ.get("DAVID_LAMBDA_AUTH_TOKEN") or "").strip()
+    provided = headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
+        return _json(401, {"error": "Unauthorized"})
+    try:
+        # Posting has to be asked for: a bare call only previews.
+        return _json(200, run_daily(dry_run=body.get("dry_run") is not False))
+    except PlaneError as exc:
+        return _json(502, {"error": str(exc)})
+
+
+def _body(event: dict[str, Any]) -> dict[str, Any]:
+    raw = event.get("body") or "{}"
+    try:
+        if event.get("isBase64Encoded"):
+            raw = base64.b64decode(raw)
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
+    if "_david_activity" in event:
+        return _process_activity(event["_david_activity"])
+    if event.get("_david_daily"):
+        result = run_daily()
+        if result["failed"]:
+            # Lambda retries a failed run; what was already posted is not posted again.
+            raise RuntimeError(f"Could not post: {', '.join(result['failed'])}")
+        return result
+
+    http = (event.get("requestContext") or {}).get("http") or {}
+    route = (str(http.get("method") or "GET").upper(), str(http.get("path") or "/").rstrip("/") or "/")
+    headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items()}
+    if route in (("GET", "/"), ("GET", "/health")):
+        return _json(200, {"status": "ok", "bot": "David", "executives": len(load_executives())})
+    if route == ("POST", "/teams/bot"):
+        return _handle_webhook(headers, _body(event), context)
+    if route == ("POST", "/run"):
+        return _handle_run(headers, _body(event))
+    return _json(404, {"error": "Not found"})
