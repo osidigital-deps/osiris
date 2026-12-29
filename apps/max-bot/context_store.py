@@ -18,9 +18,11 @@ logger = logging.getLogger("max_bot.context_store")
 _MEM_STORE: dict[str, deque[dict[str, str]]] = defaultdict(lambda: deque(maxlen=40))
 _MEM_SUBS: dict[str, dict[str, Any]] = {}
 _MEM_WEEKLY_SUBS: dict[str, dict[str, Any]] = {}
+_MEM_PREFERENCES: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
 _DDB_TABLE = None
 SUBSCRIPTIONS_PK = "__DIGEST_SUBSCRIPTIONS__"
 WEEKLY_SUBSCRIPTIONS_PK = "__WEEKLY_DIGEST_SUBSCRIPTIONS__"
+PREFERENCES_PK = "__PREFERENCES__"  # one partition for each person or chat: "__PREFERENCES__#<owner>"
 
 
 def _get_ddb_table():
@@ -40,7 +42,7 @@ def _get_ddb_table():
     return _DDB_TABLE
 
 
-def record_message(conversation_id: str, sender: str, text: str, message_id: str = "") -> None:
+def record_message(conversation_id: str, sender: str, text: str, message_id: str = "", max_length: int = 2000) -> None:
     """Append one message into the conversation's rolling context buffer."""
     conv = (conversation_id or "").strip()
     clean = (text or "").strip()
@@ -49,7 +51,7 @@ def record_message(conversation_id: str, sender: str, text: str, message_id: str
     now_ms = int(time.time() * 1000)
     entry = {
         "sender": (sender or "User").strip()[:120],
-        "text": clean[:2000],
+        "text": clean[:max_length],
         "timestamp": str(now_ms),
     }
     _MEM_STORE[conv].append(entry)
@@ -277,3 +279,40 @@ def list_weekly_digest_subscriptions() -> list[dict[str, Any]]:
         except Exception as exc:
             logger.warning("DynamoDB list_weekly_digest_subscriptions failed, falling back to memory: %s", exc)
     return [sub for sub in _MEM_WEEKLY_SUBS.values() if sub.get("enabled", True)]
+
+
+def _preferences_table():
+    """The table, or None for memory in tests. Raises when it can't be opened, so nobody is told a lost preference was saved."""
+    table = _get_ddb_table()
+    if table is None and (os.environ.get("CONTEXT_TABLE_NAME") or "").strip():
+        raise RuntimeError("The preferences store can't be reached right now")
+    return table
+
+
+def save_preference(owner: str, record: dict[str, Any]) -> None:
+    """Store one preference of a person or a chat, keyed by `ts_id` (no TTL: it lasts until they remove it)."""
+    table = _preferences_table()
+    if table is not None:
+        table.put_item(Item={**record, "conversation_id": f"{PREFERENCES_PK}#{owner}"})
+    else:
+        _MEM_PREFERENCES[owner][record["ts_id"]] = record
+
+
+def remove_preference(owner: str, preference_id: str) -> None:
+    table = _preferences_table()
+    if table is not None:
+        table.delete_item(Key={"conversation_id": f"{PREFERENCES_PK}#{owner}", "ts_id": preference_id})
+    else:
+        _MEM_PREFERENCES[owner].pop(preference_id, None)
+
+
+def list_preferences(owner: str) -> list[dict[str, Any]]:
+    """The preferences of a person or a chat, oldest first."""
+    table = _preferences_table()
+    if table is None:
+        found = list(_MEM_PREFERENCES[owner].values())
+    else:
+        from boto3.dynamodb.conditions import Key
+
+        found = table.query(KeyConditionExpression=Key("conversation_id").eq(f"{PREFERENCES_PK}#{owner}")).get("Items") or []
+    return sorted(found, key=lambda record: str(record.get("saved_at") or ""))

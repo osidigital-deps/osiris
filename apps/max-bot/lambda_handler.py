@@ -429,6 +429,7 @@ def _process_teams_activity_async(activity: dict[str, Any]) -> dict[str, Any]:
             sender_name=sender_name,
             sender_email=sender_email,
             conversation_type=conv_type,
+            conversation_id=conv_id,
         )
         reply_text = result["reply"]
     except PermissionError as exc:
