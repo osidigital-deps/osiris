@@ -45,6 +45,9 @@ logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 GROUP_TYPES = ("groupchat", "channel")
 SETUP = re.compile(r"^(set ?up|use|start in) this chat$")
 STOP = re.compile(r"^(leave|stop in) this chat$")
+# "@David" typed as plain text, without picking him from the list Teams offers.
+TYPED_TAG = re.compile(r"(?<!\S)@david\b(?!\.\w)", re.I)
+QUOTE = re.compile(r"<blockquote.*?</blockquote>", re.I | re.S)
 STATUS = re.compile(r"^(roadmap )?status( report| update)?$")
 
 
@@ -75,7 +78,7 @@ def _reply(activity: dict[str, Any], answer: Answer) -> None:
 
 
 def _is_for_david(activity: dict[str, Any]) -> bool:
-    """Mentioned, a button on his card, or a Teams reply that quotes one of his messages."""
+    """Tagged, also in plain text, a button on his card, or a Teams reply that quotes one of his messages."""
     if _tapped_plan(activity):
         return True
     bot_id = str((activity.get("recipient") or {}).get("id") or "").lower()
@@ -84,11 +87,40 @@ def _is_for_david(activity: dict[str, Any]) -> bool:
     for entity in activity.get("entities") or []:
         if entity.get("type") == "mention" and str((entity.get("mentioned") or {}).get("id") or "").lower() == bot_id:
             return True
+    if TYPED_TAG.search(_own_words(activity)):
+        return True
     return any(
         f'itemid="{bot_id}"' in str(attachment.get("content") or "").lower()
         for attachment in activity.get("attachments") or []
         if attachment.get("contentType") == "text/html"
     )
+
+
+def _html(activity: dict[str, Any]) -> str:
+    return "\n".join(str(a.get("content")) for a in activity.get("attachments") or [] if a.get("contentType") == "text/html")
+
+
+def _own_words(activity: dict[str, Any]) -> str:
+    """What the sender wrote, without the message they replied to."""
+    html = _html(activity)
+    return strip_html(QUOTE.sub(" ", html) if QUOTE.search(html) else str(activity.get("text") or ""))
+
+
+def _quoted(activity: dict[str, Any]) -> str:
+    """The message this one replies to, with its sender's name. Teams sends it as HTML or as a message reference."""
+    quotes = [_one_line(quote) for quote in QUOTE.findall(_html(activity))]
+    for attachment in activity.get("attachments") or []:
+        if attachment.get("contentType") != "messageReference":
+            continue
+        content = attachment.get("content")
+        try:
+            content = json.loads(content) if isinstance(content, str) else content or {}
+        except ValueError:
+            continue
+        sender = ((content.get("messageSender") or {}).get("user") or {}).get("displayName") or "Someone"
+        if preview := _one_line(str(content.get("messagePreview") or "")):
+            quotes.append(f"{sender}: {preview}")
+    return "\n".join(quote for quote in quotes if quote)
 
 
 def _with_tables(activity: dict[str, Any]) -> str:
@@ -101,7 +133,7 @@ def _with_tables(activity: dict[str, Any]) -> str:
         ),
         "",
     )
-    html = re.sub(r"<blockquote.*?</blockquote>", " ", html, flags=re.I | re.S)
+    html = QUOTE.sub(" ", html)
     if "<table" not in html.lower():
         return ""
     bot_name = re.escape(str((activity.get("recipient") or {}).get("name") or "David"))
@@ -130,7 +162,7 @@ def _message_text(activity: dict[str, Any]) -> str:
     for entity in activity.get("entities") or []:
         if entity.get("type") == "mention" and (entity.get("mentioned") or {}).get("id") == bot_id:
             text = text.replace(str(entity.get("text") or ""), "")
-    return _one_line(text)
+    return _one_line(TYPED_TAG.sub(" ", text))
 
 
 def _answer(activity: dict[str, Any]) -> str:
@@ -177,20 +209,22 @@ def _answer(activity: dict[str, Any]) -> str:
         reply("I've stopped using this chat. No more status posts or reminders here.")
         return "chat_unregistered"
     plan_id = _tapped_plan(activity)
-    if not message and not plan_id:
+    quoted = _quoted(activity)
+    history = get_recent_messages(conversation_id, limit=25)
+    # A bare tag means "answer that": the message replied to, or else the latest ones here.
+    if not message and not plan_id and not quoted and not (in_group and history):
         reply("Ask me where the roadmap stands, give me an update, or tell me what to move.")
         return "help"
 
     send_typing_indicator(activity, *credentials)
     try:
-        history = get_recent_messages(conversation_id, limit=25)
         record_message(conversation_id, person.name, message, message_id=str(activity.get("id") or ""))
         if plan_id:
             answer = save_plan_by_button(person, conversation_id, plan_id)
         elif STATUS.match(command):
             answer = Answer("", [status_card(status_facts(Roadmap.load_for(person), today_ist()))])
         else:
-            answer = run_david(person, message, history, conversation_id)
+            answer = run_david(person, message, history, conversation_id, quoted=quoted)
     except PlaneError as exc:
         reply(str(exc))
         return "plane_error"

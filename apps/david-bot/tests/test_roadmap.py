@@ -1,10 +1,13 @@
 import datetime as dt
 import json
 
+import httpx
 import pytest
 
+from card_parts import money
 from executives import find_executive, load_executives
-from plane_client import PlaneError
+import plane_client
+from plane_client import NoAnswer, PlaneClient, PlaneError
 from reminders import needs_reminder, pick_reminders
 from roadmap import Roadmap, assess_goal, status_facts
 from status_card import status_card
@@ -106,3 +109,23 @@ def test_either_company_domain_is_the_same_person(monkeypatch):
     for email in ("sam@short.example", "Sam@long.example"):
         assert find_executive(email).plane_email == "sam@mail.example"
     assert find_executive("sam@other.example") is None
+
+
+def test_short_dollars_keep_enough_to_add_up():
+    amounts = (5_450_000, 2_000_000, 3_450_000, 750_000, 1_500, 10_000_000, 40)
+    assert [money(a) for a in amounts] == ["$5.45M", "$2M", "$3.45M", "$750K", "$1.5K", "$10M", "$40"]
+
+
+def test_reads_wait_out_a_plane_restart_and_writes_are_never_repeated(monkeypatch):
+    answers = [httpx.Response(502), httpx.Response(502), httpx.Response(502), httpx.Response(200, json=[{"id": 1}])]
+    waited = []
+    monkeypatch.setenv("MAX_BOT_SERVICE_TOKEN", "test")
+    monkeypatch.setattr(plane_client.httpx, "request", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(plane_client.time, "sleep", waited.append)
+    assert PlaneClient("sam@example.com").get_all("/projects/") == [{"id": 1}]
+    assert waited == [2, 5, 10]
+
+    answers.append(httpx.Response(502))
+    with pytest.raises(NoAnswer, match="restarting"):
+        PlaneClient("sam@example.com").request("POST", "/projects/")
+    assert answers == [] and len(waited) == 3

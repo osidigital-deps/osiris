@@ -66,6 +66,9 @@ class FakePlane:
         table = self.goals if kind == "modules" else self.tickets
         if not rest and method == "GET":
             return {"results": [dict(row) for row in table.values()]}
+        if not rest and kind == "modules":
+            self.goal(gid := f"g{len(self.goals) + 100}", **body)
+            return {"id": gid}
         if not rest:
             number = 900 + len(self.tickets)
             self.tickets[f"t{number}"] = {"id": f"t{number}", "sequence_id": number, "assignees": [], **body}
@@ -76,6 +79,11 @@ class FakePlane:
             return {"results": [{"id": i} for i in self.links[rest[0]]]}
         if rest[-1] == "comments":
             return {"results": []}
+        if method == "DELETE":
+            del table[rest[0]]
+            for ids in self.links.values():
+                ids.discard(rest[0])
+            return {}
         if method == "PATCH":
             table[rest[0]].update(body)
         return dict(table[rest[0]])

@@ -15,6 +15,8 @@ logger = logging.getLogger("david_bot.plane")
 
 DEFAULT_BASE_URL = "https://d3go7t1io89c7p.cloudfront.net"
 MAX_RATE_LIMIT_WAIT = 60
+# A Plane deploy restarts its API, which answers 502 for up to a minute or so.
+RESTART_WAITS = (2, 5, 10, 15, 20, 30)
 
 
 class PlaneError(Exception):
@@ -41,6 +43,7 @@ class PlaneClient:
         attempts = 3 if method == "GET" else 1
         failures = 0
         waits = 0
+        restart_waits = list(RESTART_WAITS) if method == "GET" else []
         while True:
             # Signed tokens last five minutes, so make one per request.
             headers = {"X-Api-Key": resolve_plane_api_credential(self.email), "Accept": "application/json"}
@@ -57,10 +60,11 @@ class PlaneClient:
                 retry_after = resp.headers.get("Retry-After") or ""
                 time.sleep(min(int(retry_after) if retry_after.isdigit() else 15, MAX_RATE_LIMIT_WAIT))
                 continue
-            if resp.status_code in (502, 503, 504) and failures + 1 < attempts:
-                failures += 1
-                time.sleep(failures)
-                continue
+            if resp.status_code in (502, 503, 504):
+                if restart_waits:
+                    time.sleep(restart_waits.pop(0))
+                    continue
+                raise NoAnswer("Plane isn't answering right now; it may be restarting. Try again in a few minutes.")
             break
         if resp.status_code in (401, 403):
             raise NoRoadmapAccess("You don't have access to the DE roadmap in Plane yet. Ask David's owner to add you.")

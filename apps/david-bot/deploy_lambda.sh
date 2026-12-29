@@ -102,7 +102,8 @@ required = [
     "TEAMS_BOT_APP_ID", "TEAMS_BOT_APP_PASSWORD", "TEAMS_BOT_TENANT_ID", "DAVID_LAMBDA_AUTH_TOKEN",
     "MAX_BOT_SERVICE_TOKEN", "ANTHROPIC_API_KEY", "DAVID_EXECUTIVES", "DAVID_OWNER_EMAIL",
 ]
-optional = ["DAVID_CLAUDE_MODEL", "DAVID_PROJECT", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG", "MAX_BOT_EMAIL_MAP"]
+optional = ["DAVID_CLAUDE_MODEL", "DAVID_PROJECT", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG", "MAX_BOT_EMAIL_MAP",
+            "PRISM_API_KEY", "PRISM_MCP_URL"]
 settings = {name: os.environ[name] for name in required}
 settings.update({name: os.environ[name] for name in optional if os.environ.get(name)})
 settings["CONTEXT_TABLE_NAME"] = os.environ["TABLE_NAME"]

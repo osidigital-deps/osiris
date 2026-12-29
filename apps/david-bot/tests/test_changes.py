@@ -1,10 +1,12 @@
 import datetime as dt
+import json
 
 import pytest
 
 import plan_changes as pc
 from plane_client import NoAnswer, PlaneError
 from roadmap import Roadmap
+from status_card import changes_card
 
 
 @pytest.fixture
@@ -81,6 +83,48 @@ def test_ticket_changed_since_the_draft_is_skipped(loaded, plane):
     assert plane.tickets["t1"]["state"] == "s-prog" and plane.tickets["t2"]["state"] == "s-canc"
 
 
+def test_deleting_takes_a_plan_and_never_unnamed_sub_tickets(loaded, plane):
+    plane.tickets["t2"]["parent"] = "t1"
+    now = Roadmap.load("sam@example.com")
+    with pytest.raises(PlaneError, match="sub-tickets DE27-2"):
+        pc.draft_ops(now, delete_tickets=["1"])
+    ops = pc.draft_ops(now, delete_tickets=["1", "2"])
+    assert [op["id"] for op in ops] == ["t2", "t1"] and "Delete for good" in ops[0]["line"]
+    assert plane.writes == []
+    saved, problems, retry = pc.apply_ops(now, ops)
+    assert len(saved) == 2 and problems == retry == []
+    assert not {"t1", "t2"} & set(plane.tickets)
+
+
+def test_delete_is_skipped_when_a_sub_ticket_was_added_since(loaded, plane):
+    ops = pc.draft_ops(loaded, delete_tickets=["1"])
+    plane.tickets["t2"]["parent"] = "t1"
+    saved, problems, _ = pc.apply_ops(Roadmap.load("sam@example.com"), ops)
+    assert saved == [] and "sub-tickets now" in problems[0] and "t1" in plane.tickets
+
+
+def test_a_new_goal_and_its_tickets_go_in_one_plan(plane):
+    plane.goals.clear(), plane.tickets.clear(), plane.links.clear()
+    empty = Roadmap.load("sam@example.com")
+    with pytest.raises(PlaneError, match="no goals yet"):
+        pc.draft_ops(empty, new_tickets=[{"goal": "Outreach", "name": "Account 1"}])
+    ops = pc.draft_ops(
+        empty,
+        new_goals=[{"name": "Outreach", "owner": "Asha", "due_date": "2027-06-30"}],
+        new_tickets=[{"goal": "outreach", "name": "Account 1"}, {"goal": "Outreach", "name": "Account 2"}],
+    )
+    plane.fail_on = lambda m, p: PlaneError("down") if m == "POST" and p.endswith("/modules/") else None
+    saved, problems, retry = pc.apply_ops(empty, ops)
+    assert saved == [] and len(problems) == len(retry) == 3 and plane.tickets == {}
+    plane.fail_on = None
+    saved, problems, retry = pc.apply_ops(empty, json.loads(json.dumps(retry)))
+    assert len(saved) == 3 and problems == retry == []
+    goal = Roadmap.load("sam@example.com").find_goal("Outreach")
+    assert [t.name for t in goal.tickets] == ["Account 1", "Account 2"] and goal.due == dt.date(2027, 6, 30)
+    with pytest.raises(PlaneError, match="already a goal"):
+        pc.draft_ops(Roadmap.load("sam@example.com"), new_goals=[{"name": "outreach"}])
+
+
 def test_new_ticket_is_created_once_when_filing_it_fails(loaded, plane):
     ops = pc.draft_ops(loaded, new_tickets=[{"goal": "Hiring", "name": "Hire lead", "owner": "Asha"}])
     plane.fail_on = lambda m, p: PlaneError("down") if m == "POST" and p.endswith("module-issues/") else None
@@ -103,3 +147,36 @@ def test_unanswered_create_is_not_tried_again(loaded, plane):
 def test_comment_is_escaped(loaded, plane):
     pc.add_comment(loaded, loaded.find_ticket("1"), "Asha", "<script>x</script> done")
     assert "&lt;script&gt;" in plane.writes[0][2]["comment_html"]
+
+
+def test_plan_card_groups_tickets_by_goal_and_owner(loaded):
+    ops = pc.draft_ops(
+        loaded,
+        new_goals=[{"name": "Partners", "note": "One per region.", "due_date": "2027-12-31"}],
+        new_tickets=[{"goal": "Partners", "name": f"Partner {n}", "owner": "Asha" if n < 3 else ""} for n in range(8)],
+        ticket_changes=[{"ticket": "6", "due_date": "2027-02-01"}],
+        delete_tickets=["1"],
+    )
+    ops = json.loads(json.dumps(ops))  # as they come back from storage
+    lines = [op["line"] for op in ops]
+    made = changes_card("Proposed plan", "", lines, style="accent", plan_id="p", ops=ops)
+    body = made["content"]["body"]
+    groups = [block for block in body if str(block.get("id", "")).startswith("goal_")]
+    assert len(groups) == 2 and not any(group["isVisible"] for group in groups)
+    # A deletion is always in plain sight.
+    assert any("Delete for good" in block.get("text", "") for block in body)
+    partners = json.dumps(groups[1], ensure_ascii=False)
+    assert partners.index("One per region.") < partners.index("Asha") < partners.index("No owner yet")
+    assert all(f"Partner {n}" in partners for n in range(8))
+    assert "due 20 Jan 2027 → 1 Feb 2027" in json.dumps(groups[0], ensure_ascii=False)
+    # The words David remembers still name every change.
+    assert all(line in made["text"] for line in lines)
+
+
+def test_small_plans_open_and_old_plans_stay_a_list(loaded):
+    ops = pc.draft_ops(loaded, ticket_changes=[{"ticket": "6", "due_date": "2027-02-01"}])
+    body = changes_card("Proposed plan", "", [ops[0]["line"]], style="accent", ops=ops)["content"]["body"]
+    assert [block["isVisible"] for block in body if block.get("id") == "goal_0"] == [True]
+    del ops[0]["view"]
+    old = changes_card("Proposed plan", "", [ops[0]["line"]], style="accent", ops=ops)["content"]["body"]
+    assert old[1]["text"] == ops[0]["line"]

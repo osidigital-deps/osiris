@@ -189,6 +189,41 @@ def test_only_the_owner_sets_up_the_chat(goals, teams):
     assert "Where we stand" not in teams[-1].get("text", "")
 
 
+def _reply_html(words):
+    quote = '<blockquote itemtype="http://schema.skype.com/Reply" itemid="1"><strong>Asha K.</strong><p>@David set North to $2M</p></blockquote>'
+    return [{"contentType": "text/html", "content": f"{quote}<p>{words}</p>"}]
+
+
+def test_a_tag_on_a_reply_answers_the_quoted_message(goals, claude, teams):
+    post(message("set up this chat"))
+    reference = {"messagePreview": "set North to $2M", "messageSender": {"user": {"displayName": "Asha K."}}}
+    for attachments in (_reply_html("David"), [{"contentType": "messageReference", "content": json.dumps(reference)}]):
+        claude.answers = [text("Done.")]
+        assert post(message("", attachments=attachments)) == "answered"
+        prompt = claude.asked[-1][0]["content"]
+        assert "replying to this message" in prompt and "Asha K." in prompt and "set North to $2M" in prompt
+        assert david_agent.BARE_TAG in prompt
+
+
+def test_a_bare_tag_answers_the_latest_message(goals, claude, teams):
+    post(message("set up this chat"))
+    assert post(message("", group=False)) == "help"
+    post(message("North should be $2M", sender=ASHA, mention=False))
+    claude.answers = [text("Done.")]
+    assert post(message("")) == "answered"
+    assert "North should be $2M" in claude.asked[-1][0]["content"]
+
+
+def test_david_answers_when_his_tag_is_typed_as_plain_text(goals, claude, teams):
+    post(message("set up this chat"))
+    claude.answers = [text("Done.")]
+    assert post(message("@David set North to $2M", sender=ASHA, mention=False)) == "answered"
+    assert claude.asked[-1][0]["content"].endswith("\nset North to $2M")
+    assert post(message("mail me@david.com", mention=False)) == "noted"
+    # A reply between two people that quotes "@David ..." is not for him.
+    assert post(message("@David set North to $2M I agree", mention=False, attachments=_reply_html("I agree"))) == "noted"
+
+
 @pytest.fixture
 def only_owner_in_plane(monkeypatch):
     """Plane knows only Sam. CloudFront shows its refusals as the web app's page, with status 200."""
@@ -230,6 +265,27 @@ def test_anyone_in_the_roadmap_chat_can_change_kept_facts(goals, claude, teams, 
     assert david_store.list_facts() == []
 
 
+def test_sales_come_from_prism_only_with_a_key(goals, claude, teams, monkeypatch):
+    asked = []
+
+    def prism_answers(url, *, headers, json, **_):
+        asked.append((headers["Authorization"], json["params"]))
+        sales = '{"by_region": [{"name": "North", "won": {"deals": 1, "value": 70000}}]}'
+        return httpx.Response(200, json={"result": {"content": [{"text": sales}]}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("prism.httpx.post", prism_answers)
+    claude.answers = [call("get_sales"), text("I can't see that.")]
+    post(message("how are we against target?", group=False))
+    assert asked == []
+
+    monkeypatch.setenv("PRISM_API_KEY", "key")
+    monkeypatch.setenv("PRISM_MCP_URL", "https://prism.test/mcp")
+    claude.answers = [call("get_sales", year=2027), text("One deal is won in North.")]
+    post(message("how are we against target?", group=False))
+    assert asked == [("Bearer key", {"name": "get_practice_pipeline", "arguments": {"practice": "DE", "compare": False, "year": 2027}})]
+    assert "70000" in claude.asked[-1][-1]["content"][0]["content"]
+
+
 def test_kept_facts_reach_claude_and_its_cards(goals, claude, teams):
     david_store.save_fact("targets", "Targets", "North: $70,000, South: $50,000")
     claude.answers = [
@@ -255,6 +311,12 @@ def test_anyone_in_the_roadmap_chat_can_ask_and_change(goals, claude, teams, onl
     save = teams[-1]["attachments"][-1]["content"]["actions"][0]["data"]
     post(message("Yes, save this plan", mention=False, value=save, sender=sender))
     assert len(goals.writes) == 2
+
+
+def test_status_of_an_empty_roadmap(goals, teams):
+    goals.goals.clear(), goals.tickets.clear(), goals.links.clear()
+    post(message("status", group=False, mention=False))
+    assert "No goals yet" in json.dumps(teams[-1]["attachments"][0]["content"])
 
 
 def test_same_message_twice_is_answered_once(goals, teams):

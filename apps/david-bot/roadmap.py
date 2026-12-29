@@ -1,4 +1,4 @@
-"""The DE27 roadmap as David sees it: goals (Plane modules), their tickets, and how each goal is doing."""
+"""The roadmap as David sees it: goals (Plane modules), their tickets, and how each goal is doing."""
 
 from __future__ import annotations
 
@@ -52,6 +52,7 @@ class Ticket:
     owner_ids: list[str]
     updated: dt.date | None
     completed: dt.date | None
+    parent_id: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -146,6 +147,7 @@ class Roadmap:
                     owner_ids=[str(item["lead"])] if item.get("lead") else [str(a) for a in item.get("assignees") or []],
                     updated=_parse_day(item.get("updated_at")),
                     completed=_parse_day(item.get("completed_at")),
+                    parent_id=str(item.get("parent") or ""),
                 )
             )
         goals = [
@@ -189,6 +191,8 @@ class Roadmap:
         found = exact or [g for g in self.goals if wanted and wanted in g.name.lower()]
         if len(found) == 1:
             return found[0]
+        if not self.goals:
+            raise PlaneError("The roadmap has no goals yet. Create the goal first, or in the same plan.")
         options = "; ".join(g.name for g in (found or self.goals))
         raise PlaneError(f"'{ref}' matches {'more than one goal' if found else 'no goal'}. Use one of: {options}")
 

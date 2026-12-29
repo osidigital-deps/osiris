@@ -1,6 +1,6 @@
 # David
 
-David keeps the 2027 DE Growth Roadmap (Plane project DE27) moving for the executive team, inside Teams.
+David keeps the 2027 DE Growth Roadmap (the Plane project in `DAVID_PROJECT`) moving for the executive team, inside Teams.
 
 - **Monday, 9:30 AM IST:** a status card. It shows which goals are on track, which need attention and what is due.
 - **Weekdays, 9:30 AM IST:** tags the owner of anything due in a week, due tomorrow, or late.
@@ -17,11 +17,12 @@ David keeps the 2027 DE Growth Roadmap (Plane project DE27) moving for the execu
 Everyone in the roadmap chat can use all of this. In direct messages he answers only the people in `DAVID_EXECUTIVES`. He
 reads and changes Plane with each person's own access. For someone without any, he uses the owner's, so Plane's history
 shows the owner; his logs show who asked. Add people to the roadmap chat with that in mind. He
-cancels tickets but never deletes them. He can't see bookings, revenue, email or CRM.
+cancels tickets, and deletes them only through a plan someone has said yes to. With a PRISM key he also reads DE's
+won deals and open pipeline from OneCRM, to compare with targets and goals. He can't see email, costs or margins.
 
 ## Set up
 
-1. In Plane, add each executive to the workspace and to the DE27 project as a Member. People who aren't in the project
+1. In Plane, add each executive to the workspace and to the roadmap project as a Member. People who aren't in the project
    can't own tickets.
 2. Register a bot for David in the Teams Developer Portal. Note its ID and create a client secret.
 3. Write an env file outside the repo:
@@ -37,6 +38,9 @@ cancels tickets but never deletes them. He can't see bookings, revenue, email or
    ```
 
    `plane_email` is needed only when someone's Plane account uses a different address.
+
+   To let him read OneCRM figures, add `PRISM_MCP_URL` (its MCP address) and `PRISM_API_KEY`: a PRISM key of his own with only the `read:presales` permission.
+   Everyone he answers can then see DE deal amounts.
 
 4. Deploy, then put the printed messaging endpoint into the bot registration:
 

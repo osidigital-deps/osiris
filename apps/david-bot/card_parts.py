@@ -67,11 +67,12 @@ def card(body: list[dict[str, Any]], actions: list[dict[str, Any]], notification
 
 
 def money(amount: float) -> str:
-    """US dollars, short: $79.9M, $65K."""
+    """US dollars, short: $3.45M, $2M, $65K. Two decimals, so the parts on a card still add up to their total."""
     value = float(amount)
-    if value >= 1_000_000:
-        return f"${value / 1_000_000:.1f}M"
-    return f"${value / 1_000:.0f}K" if value >= 1_000 else f"${value:.0f}"
+    for size, unit in ((1_000_000, "M"), (1_000, "K")):
+        if value >= size:
+            return f"${value / size:.2f}".rstrip("0").rstrip(".") + unit
+    return f"${value:.0f}"
 
 
 def toggle(title: str, *ids: str) -> dict[str, Any]:
@@ -79,18 +80,20 @@ def toggle(title: str, *ids: str) -> dict[str, Any]:
     return {"type": "Action.ToggleVisibility", "title": title, "targetElements": list(ids)}
 
 
-def opening_row(key: str, title: str, left: Any, right: Any, inside: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def opening_row(
+    key: str, title: str, left: Any, right: Any, inside: list[dict[str, Any]], *, is_open: bool = False
+) -> list[dict[str, Any]]:
     """A row with an arrow, and what a tap on it opens under it. `key` is unique on the card."""
     closed, opened = f"{key}_closed", f"{key}_open"
     arrows = [
-        text_block("▸", id=closed, color="accent", weight="bolder"),
-        text_block("▾", id=opened, color="accent", weight="bolder", isVisible=False, spacing="none"),
+        text_block("▸", id=closed, color="accent", weight="bolder", isVisible=not is_open),
+        text_block("▾", id=opened, color="accent", weight="bolder", isVisible=is_open, spacing="none"),
     ]
     row = columns(
         ("auto", arrows), ("stretch", left), ("auto", right),
         spacing="small", selectAction=toggle(f"Show or hide {title}", key, closed, opened),
     )
-    return [row, {"type": "Container", "id": key, "isVisible": False, "style": "emphasis", "items": inside}]
+    return [row, {"type": "Container", "id": key, "isVisible": is_open, "style": "emphasis", "items": inside}]
 
 
 def fits(body: list[dict[str, Any]]) -> bool:

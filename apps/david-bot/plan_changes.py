@@ -48,6 +48,15 @@ def _snapshot(item: Ticket | Goal) -> dict[str, Any]:
     return {**_dates(item.start, item.due), "owners": sorted(owners), "state": state, "name": item.name}
 
 
+def _goal_of(roadmap: Roadmap, ticket: Ticket) -> str:
+    return next((g.name for g in roadmap.goals if any(t.id == ticket.id for t in g.tickets)), "")
+
+
+def _view(goal: str, title: str, *, what: str = "", owner: str = "", due: str | None = None, is_goal: bool = False) -> dict[str, Any]:
+    """What the plan card shows for a change. `title` and `what` are ready to show; `goal` and `owner` are plain names."""
+    return {"goal": goal, "title": title, "what": what, "owner": owner, "due": due, "is_goal": is_goal}
+
+
 def change_op(
     roadmap: Roadmap,
     item: Ticket | Goal,
@@ -97,6 +106,13 @@ def change_op(
         "patch": patch,
         "was": _snapshot(item),
         "line": f"{label}: {', '.join(parts)}",
+        "view": _view(
+            _goal_of(roadmap, item) if is_ticket else item.name,
+            label,
+            what=", ".join(parts),
+            owner=roadmap.owner_names([patch["lead"]] if "lead" in patch else item.owner_ids if is_ticket else []),
+            is_goal=not is_ticket,
+        ),
     }
 
 
@@ -119,8 +135,57 @@ def shift_ops(roadmap: Roadmap, item: Ticket | Goal, days: int) -> list[dict[str
     ]
 
 
-def new_ticket_op(roadmap: Roadmap, *, goal: str, name: str, due_date: str = "", owner: str = "") -> dict[str, Any]:
-    target = roadmap.find_goal(goal)
+def new_goal_op(
+    roadmap: Roadmap, *, name: str, due_date: str = "", start_date: str = "", owner: str = "", note: str = ""
+) -> dict[str, Any]:
+    title = name.strip()
+    if not title:
+        raise PlaneError("A new goal needs a name.")
+    if any(goal.name.lower() == title.lower() for goal in roadmap.goals):
+        raise PlaneError(f"There is already a goal called '{title}'.")
+    body: dict[str, Any] = {"name": title, "status": "planned"}
+    parts = []
+    start, due = (_day(raw) if raw else None for raw in (start_date, due_date))
+    if start and due and start > due:
+        raise PlaneError(f"'{title}' would start {_show(start)}, after it is due {_show(due)}. Change one of them.")
+    for key, label, day in (("start_date", "start", start), ("target_date", "due", due)):
+        if day:
+            body[key] = day.isoformat()
+            parts.append(f"{label} {_show(day)}")
+    if owner:
+        body["lead"] = roadmap.find_person(owner)
+        parts.append(f"owner {roadmap.owner_names([body['lead']])}")
+    if note.strip():
+        body["description"] = note.strip()
+        parts.append(literal(note.strip()))
+    detail = f" ({', '.join(parts)})" if parts else ""
+    # Tickets of this goal in the same plan point at `ref` until Plane gives the goal its id.
+    return {
+        "kind": "create_goal",
+        "ref": f"new:{title.lower()}",
+        "body": body,
+        "line": f"New goal '{literal(title)}'{detail}",
+        "view": _view(
+            title,
+            literal(title),
+            what=literal(note.strip()),
+            owner=roadmap.owner_names([body["lead"]]) if owner else "",
+            due=body.get("target_date"),
+            is_goal=True,
+        ),
+    }
+
+
+def new_ticket_op(
+    roadmap: Roadmap, *, goal: str, name: str, due_date: str = "", owner: str = "", new_goals: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """`new_goals` holds the names of goals created in the same plan, by reference."""
+    ref = f"new:{goal.strip().lower()}"
+    if new_goals and ref in new_goals:
+        goal_id, goal_name = ref, new_goals[ref]
+    else:
+        target = roadmap.find_goal(goal)
+        goal_id, goal_name = target.id, target.name
     title = name.strip()
     if not title:
         raise PlaneError("A new ticket needs a name.")
@@ -137,9 +202,34 @@ def new_ticket_op(roadmap: Roadmap, *, goal: str, name: str, due_date: str = "",
     return {
         "kind": "create",
         "body": body,
-        "goal_id": target.id,
-        "line": f"New ticket '{literal(title)}' in {literal(target.name)}{detail}",
+        "goal_id": goal_id,
+        "line": f"New ticket '{literal(title)}' in {literal(goal_name)}{detail}",
+        "view": _view(
+            goal_name,
+            literal(title),
+            owner=roadmap.owner_names(body.get("assignees", [])),
+            due=body.get("target_date"),
+        ),
     }
+
+
+def delete_ops(roadmap: Roadmap, tickets: list[Ticket]) -> list[dict[str, Any]]:
+    """Delete tickets for good. Plane deletes a ticket's sub-tickets with it, so those must be named too."""
+    going = {t.id for t in tickets}
+    for ticket in tickets:
+        if left := [t.key for t in roadmap.tickets if t.parent_id == ticket.id and t.id not in going]:
+            raise PlaneError(f"Deleting {ticket.key} would also delete its sub-tickets {', '.join(left)}. Include them or keep it.")
+    # Sub-tickets first, so each one is deleted by its own line.
+    tickets = sorted(tickets, key=lambda t: t.parent_id not in going)
+    return [
+        {
+            "kind": "delete",
+            "id": t.id,
+            "was": _snapshot(t),
+            "line": f"Delete for good: [{t.key} {literal(t.name)}]({t.url})",
+        }
+        for t in tickets
+    ]
 
 
 def draft_ops(
@@ -147,8 +237,10 @@ def draft_ops(
     *,
     ticket_changes: list[dict[str, str]] | None = None,
     goal_changes: list[dict[str, str]] | None = None,
+    new_goals: list[dict[str, str]] | None = None,
     new_tickets: list[dict[str, str]] | None = None,
     cancel_tickets: list[str] | None = None,
+    delete_tickets: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     ops = []
     touched: set[str] = set()
@@ -159,13 +251,20 @@ def draft_ops(
         touched.add(item.id)
         return item
 
+    # First, so the card never hides a deletion behind "Show more" while other changes show.
+    ops.extend(delete_ops(roadmap, [once(roadmap.find_ticket(key)) for key in delete_tickets or []]))
     for change in goal_changes or []:
         fields = {k: v for k, v in change.items() if k != "goal"}
         ops.append(change_op(roadmap, once(roadmap.find_goal(change["goal"])), **fields))
     for change in ticket_changes or []:
         fields = {k: v for k, v in change.items() if k != "ticket"}
         ops.append(change_op(roadmap, once(roadmap.find_ticket(change["ticket"])), **fields))
-    ops.extend(new_ticket_op(roadmap, **ticket) for ticket in new_tickets or [])
+    created = [new_goal_op(roadmap, **goal) for goal in new_goals or []]
+    names = {op["ref"]: op["body"]["name"] for op in created}
+    if len(names) < len(created):
+        raise PlaneError("Two new goals in this plan have the same name.")
+    ops.extend(created)
+    ops.extend(new_ticket_op(roadmap, **ticket, new_goals=names) for ticket in new_tickets or [])
     ops.extend(
         change_op(roadmap, once(roadmap.find_ticket(key)), close_as="cancelled") for key in cancel_tickets or []
     )
@@ -208,6 +307,11 @@ def _save(roadmap: Roadmap, op: dict[str, Any]) -> None:
     client, base = roadmap.client, roadmap.path
     if op["kind"] == "ticket":
         client.request("PATCH", f"{base}/work-items/{op['id']}/", body=op["patch"])
+    elif op["kind"] == "delete":
+        client.request("DELETE", f"{base}/work-items/{op['id']}/")
+        roadmap.forget_goal_links()
+    elif op["kind"] == "create_goal":
+        op["id"] = str(client.request("POST", f"{base}/modules/", body=op["body"])["id"])
     elif op["kind"] == "goal":
         client.request("PATCH", f"{base}/modules/{op['id']}/", body=op["patch"])
     else:
@@ -225,16 +329,32 @@ def apply_ops(roadmap: Roadmap, ops: list[dict[str, Any]]) -> tuple[list[str], l
     saved: list[str] = []
     problems: list[str] = []
     retry: list[dict[str, Any]] = []
+    going = {op["id"] for op in ops if op["kind"] == "delete"}
+    waiting: set[str] = set()  # goals of this plan that weren't created
     for op in ops:
+        if op.get("goal_id") in waiting:
+            problems.append(f"{op['line']} (not saved: its goal wasn't created)")
+            retry.append(op)
+            continue
         if "was" in op:
             item = current.get(op["id"])
             if item is None or _snapshot(item) != op["was"]:
                 problems.append(f"{op['line']} (skipped: it changed since this was drafted)")
                 continue
+            if op["kind"] == "delete" and any(t.parent_id == op["id"] and t.id not in going for t in roadmap.tickets):
+                problems.append(f"{op['line']} (skipped: it has sub-tickets now, and they would go with it)")
+                continue
         try:
             _save(roadmap, op)
             saved.append(op["line"])
+            if op["kind"] == "create_goal":
+                for later in ops:
+                    if later.get("goal_id") == op["ref"]:
+                        later["goal_id"] = op["id"]
         except PlaneError as exc:
+            if op["kind"] == "create_goal":
+                # Safe to try again: Plane refuses a second goal with the same name.
+                waiting.add(op["ref"])
             if op["kind"] == "create" and isinstance(exc, NoAnswer):
                 # Trying again could create it twice.
                 problems.append(f"{op['line']} (Plane didn't answer, so check whether it was created)")
