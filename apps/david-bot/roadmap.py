@@ -53,6 +53,7 @@ class Ticket:
     updated: dt.date | None
     completed: dt.date | None
     parent_id: str = ""
+    review: dt.date | None = None
 
     @property
     def is_open(self) -> bool:
@@ -148,6 +149,7 @@ class Roadmap:
                     updated=_parse_day(item.get("updated_at")),
                     completed=_parse_day(item.get("completed_at")),
                     parent_id=str(item.get("parent") or ""),
+                    review=parse_date(item.get("review_date")),
                 )
             )
         goals = [
@@ -268,6 +270,7 @@ def ticket_facts(roadmap: Roadmap, ticket: Ticket) -> dict[str, Any]:
         "owner": roadmap.owner_names(ticket.owner_ids),
         "start": ticket.start.isoformat() if ticket.start else None,
         "due": ticket.due.isoformat() if ticket.due else None,
+        "review": ticket.review.isoformat() if ticket.review else None,
     }
 
 

@@ -121,9 +121,9 @@ TOOLS = [
     ),
     _tool(
         "change_date",
-        "Change dates now. Pass ticket or goal, and either due_date (with start_date if needed) or shift_days. "
+        "Change dates now. Pass ticket or goal, and either new dates (due_date, start_date, or for a ticket review_date) or shift_days. "
         "Shifting a goal also moves its dated open tickets.",
-        {"ticket": _TICKET, "goal": _GOAL, "due_date": _DATE, "start_date": _DATE, "shift_days": {"type": "integer"}},
+        {"ticket": _TICKET, "goal": _GOAL, "due_date": _DATE, "start_date": _DATE, "review_date": _DATE, "shift_days": {"type": "integer"}},
     ),
     _tool(
         "set_owner",
@@ -152,6 +152,7 @@ TOOLS = [
                     "ticket": _TICKET,
                     "due_date": _DATE,
                     "start_date": _DATE,
+                    "review_date": _DATE,
                     "owner": _TEXT,
                     "name": _TEXT,
                     "details": {"type": "string", "description": "Added to the ticket's description"},
@@ -177,6 +178,7 @@ TOOLS = [
                     "goal": _GOAL,
                     "name": _TEXT,
                     "due_date": _DATE,
+                    "review_date": _DATE,
                     "owner": _TEXT,
                     "details": {
                         "type": "string",
@@ -720,14 +722,14 @@ class RoadmapTools:
         return self._save_now(ops)
 
     def change_date(
-        self, ticket: str = "", goal: str = "", due_date: str = "", start_date: str = "", shift_days: int = 0
+        self, ticket: str = "", goal: str = "", due_date: str = "", start_date: str = "", shift_days: int = 0, review_date: str = ""
     ) -> Any:
         item = self._item(ticket, goal)
-        if bool(shift_days) == bool(due_date or start_date):
+        if bool(shift_days) == bool(due_date or start_date or review_date):
             raise PlaneError("Give either new dates or a number of days to shift.")
         if shift_days:
             return self._quick(plan_changes.shift_ops(self.roadmap, item, shift_days))
-        return self._quick([plan_changes.change_op(self.roadmap, item, due_date=due_date, start_date=start_date)])
+        return self._quick([plan_changes.change_op(self.roadmap, item, due_date=due_date, start_date=start_date, review_date=review_date)])
 
     def set_owner(self, person: str, ticket: str = "", goal: str = "") -> Any:
         return self._quick([plan_changes.change_op(self.roadmap, self._item(ticket, goal), owner=person)])

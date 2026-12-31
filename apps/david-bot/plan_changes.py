@@ -52,7 +52,9 @@ def _snapshot(item: Ticket | Goal) -> dict[str, Any]:
     """The values a change relies on, to notice if someone edits the item before the plan is approved."""
     owners = item.owner_ids if isinstance(item, Ticket) else [item.owner_id]
     state = item.state_group if isinstance(item, Ticket) else item.status
-    return {**_dates(item.start, item.due), "owners": sorted(owners), "state": state, "name": item.name}
+    # Only when set, so plans drafted before review dates existed still match.
+    review = {"review": item.review.isoformat()} if isinstance(item, Ticket) and item.review else {}
+    return {**_dates(item.start, item.due), **review, "owners": sorted(owners), "state": state, "name": item.name}
 
 
 def _as_html(text: str) -> str:
@@ -79,6 +81,7 @@ def change_op(
     note: str = "",
     details: str = "",
     close_as: str = "",
+    review_date: str = "",
 ) -> dict[str, Any]:
     """Build one change to a ticket or goal. `close_as` is 'completed' or 'cancelled' (tickets only)."""
     is_ticket = isinstance(item, Ticket)
@@ -94,6 +97,12 @@ def change_op(
     if due != item.due:
         patch["target_date"] = due.isoformat()
         parts.append(f"due {_show(item.due)} → {_show(due)}")
+    if review_date:
+        if not is_ticket:
+            raise PlaneError("Only tickets have a review date, not goals.")
+        if (review := _day(review_date)) != item.review:
+            patch["review_date"] = review.isoformat()
+            parts.append(f"review {_show(item.review)} → {_show(review)}")
     if owner:
         person = roadmap.find_person(owner)
         before = item.owner_ids if is_ticket else [item.owner_id] if item.owner_id else []
@@ -200,6 +209,7 @@ def new_ticket_op(
     owner: str = "",
     details: str = "",
     new_goals: dict[str, str] | None = None,
+    review_date: str = "",
 ) -> dict[str, Any]:
     """`new_goals` holds the names of goals created in the same plan, by reference."""
     ref = f"new:{goal.strip().lower()}"
@@ -216,6 +226,9 @@ def new_ticket_op(
     if due_date:
         body["target_date"] = _day(due_date).isoformat()
         parts.append(f"due {_show(_day(due_date))}")
+    if review_date:
+        body["review_date"] = _day(review_date).isoformat()
+        parts.append(f"review {_show(_day(review_date))}")
     if owner:
         person = roadmap.find_person(owner)
         body.update({"assignees": [person], "lead": person})

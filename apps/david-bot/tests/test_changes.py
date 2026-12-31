@@ -4,6 +4,7 @@ import json
 import pytest
 
 import plan_changes as pc
+import roadmap
 from plane_client import NoAnswer, PlaneError
 from roadmap import Roadmap
 from status_card import changes_card
@@ -212,3 +213,30 @@ def test_details_go_into_the_ticket_without_losing_what_was_there(loaded, plane)
         "<p>Before</p><p>Pick 14 &lt;names&gt;.</p><p>Done when Sales agrees.</p>"
     )
     assert any(t.get("description_html") == "<p>Write the ad.</p>" for t in plane.tickets.values())
+
+
+def test_review_date_can_be_set_on_a_ticket(loaded, plane):
+    op = pc.change_op(loaded, loaded.find_ticket("DE27-6"), review_date="2027-01-15")
+    assert op["patch"] == {"review_date": "2027-01-15"}
+    assert "review no date → 15 Jan 2027" in op["line"]
+    pc.apply_ops(loaded, [op])
+    assert plane.tickets["t6"]["review_date"] == "2027-01-15"
+    assert roadmap.ticket_facts(Roadmap.load("sam@example.com"), Roadmap.load("sam@example.com").find_ticket("6"))["review"] == "2027-01-15"
+
+
+def test_a_new_ticket_can_have_a_review_date(loaded):
+    op = pc.new_ticket_op(loaded, goal="ABM", name="Review me", review_date="2027-02-01")
+    assert op["body"]["review_date"] == "2027-02-01"
+    assert "review 1 Feb 2027" in op["line"]
+
+
+def test_goals_have_no_review_date(loaded):
+    with pytest.raises(PlaneError, match="Only tickets"):
+        pc.change_op(loaded, loaded.find_goal("ABM"), review_date="2027-01-15")
+
+
+def test_a_review_date_changed_since_the_draft_is_not_overwritten(loaded, plane):
+    op = pc.change_op(loaded, loaded.find_ticket("6"), review_date="2027-01-15")
+    plane.tickets["t6"]["review_date"] = "2027-01-18"
+    _, problems, _ = pc.apply_ops(Roadmap.load("sam@example.com"), [op])
+    assert "changed since" in problems[0]
