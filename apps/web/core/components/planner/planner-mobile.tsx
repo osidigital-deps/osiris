@@ -359,6 +359,14 @@ export const PlannerMobile = observer(function PlannerMobile(props: Props) {
                     buttonClassName={`text-caption-sm-regular h-8 ${status === "late" ? "text-danger-primary" : ""}`}
                     renderByDefault={false}
                   />
+                  <DateDropdown
+                    value={issue.review_date ?? null}
+                    onChange={(value) => props.onPatch(issue.id, { review_date: value ? localIso(value) : null })}
+                    placeholder="Review"
+                    buttonVariant="border-with-text"
+                    buttonClassName="text-caption-sm-regular h-8"
+                    renderByDefault={false}
+                  />
                   <div className="ml-auto">
                     <MemberDropdown
                       value={issue.assignee_ids ?? []}

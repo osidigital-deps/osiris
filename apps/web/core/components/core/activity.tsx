@@ -271,6 +271,29 @@ const activityDetails: {
     ),
     icon: <CalendarCheck size={12} className="text-secondary" aria-hidden="true" />,
   },
+  review_date: {
+    message: (activity, showIssue) => (
+      <>
+        {activity.new_value ? "set the review date" : "cleared the review date"}
+        {showIssue && (
+          <>
+            {" "}
+            of <IssueLink activity={activity} />
+          </>
+        )}
+        {activity.new_value && (
+          <>
+            {" "}
+            to{" "}
+            <span className="font-medium whitespace-nowrap text-primary">
+              {renderFormattedDate(activity.new_value)}
+            </span>
+          </>
+        )}
+      </>
+    ),
+    icon: <CalendarCheck size={12} className="text-secondary" aria-hidden="true" />,
+  },
   held_for: {
     message: (activity, showIssue) => {
       const target = showIssue ? <IssueLink activity={activity} /> : "this work item";

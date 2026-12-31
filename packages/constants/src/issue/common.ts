@@ -170,6 +170,7 @@ export const ISSUE_DISPLAY_PROPERTIES_KEYS: (keyof IIssueDisplayProperties)[] = 
   "lead",
   "reviewer",
   "actual_end_date",
+  "review_date",
 ];
 
 export const SUB_ISSUES_DISPLAY_PROPERTIES_KEYS: (keyof IIssueDisplayProperties)[] = [
@@ -204,6 +205,7 @@ export const ISSUE_DISPLAY_PROPERTIES: {
     titleTranslationKey: "common.order_by.due_date",
   },
   { key: "actual_end_date", titleTranslationKey: "common.order_by.actual_end_date" },
+  { key: "review_date", titleTranslationKey: "common.order_by.review_date" },
   { key: "labels", titleTranslationKey: "common.labels" },
   {
     key: "priority",
@@ -239,6 +241,7 @@ export const SPREADSHEET_PROPERTY_LIST: (keyof IIssueDisplayProperties)[] = [
   "start_date",
   "due_date",
   "actual_end_date",
+  "review_date",
   "estimate",
   "created_on",
   "updated_on",
@@ -302,6 +305,14 @@ export const SPREADSHEET_PROPERTY_DETAILS: {
     ascendingOrderKey: "-actual_end_date",
     ascendingOrderTitle: "New",
     descendingOrderKey: "actual_end_date",
+    descendingOrderTitle: "Old",
+    icon: "DueDatePropertyIcon",
+  },
+  review_date: {
+    i18n_title: "common.order_by.review_date",
+    ascendingOrderKey: "-review_date",
+    ascendingOrderTitle: "New",
+    descendingOrderKey: "review_date",
     descendingOrderTitle: "Old",
     icon: "DueDatePropertyIcon",
   },

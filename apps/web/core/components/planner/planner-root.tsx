@@ -113,6 +113,7 @@ const COLUMNS = [
   { key: "state", label: "State", width: 128 },
   { key: "start", label: "Start", width: 104 },
   { key: "due", label: "Due", width: 104 },
+  { key: "review", label: "Review", width: 104 },
   { key: "actual", label: "Actual end", width: 104 },
   { key: "days", label: "Days", width: 52 },
 ] as const;
@@ -1402,6 +1403,21 @@ export const PlannerRoot = observer(function PlannerRoot(props: Props) {
                             placeholder="Due"
                             buttonVariant="transparent-with-text"
                             buttonClassName={`text-caption-sm-regular ${status === "late" ? "text-danger-primary" : ""}`}
+                            buttonContainerClassName="w-full text-left"
+                            renderByDefault={false}
+                          />
+                        </div>
+                        <div style={{ width: widths.review }} className="px-1">
+                          <DateDropdown
+                            value={issue.review_date ?? null}
+                            onChange={(value) =>
+                              void patchIssue(issue.id, {
+                                review_date: value ? fromDay(toDay(localIso(value))!) : null,
+                              })
+                            }
+                            placeholder="Review"
+                            buttonVariant="transparent-with-text"
+                            buttonClassName="text-caption-sm-regular"
                             buttonContainerClassName="w-full text-left"
                             renderByDefault={false}
                           />

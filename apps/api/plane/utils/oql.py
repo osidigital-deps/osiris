@@ -596,6 +596,8 @@ FIELD_ALIASES: dict[str, str] = {
     "resolutiondate": "completed",
     "actualenddate": "actual_end_date",
     "actual_end_date": "actual_end_date",
+    "reviewdate": "review_date",
+    "review_date": "review_date",
     "hassubtasks": "has_subtasks",
     "has_subtasks": "has_subtasks",
     "subtask": "subtask",
@@ -620,6 +622,7 @@ _DATE_FIELDS: dict[str, tuple[str, bool]] = {
     "due": ("target_date", False),
     "completed": ("completed_at", True),
     "actual_end_date": ("actual_end_date", False),
+    "review_date": ("review_date", False),
 }
 
 # Maps canonical ORDER BY field -> Plane ISSUE_ORDER_BY_ALLOWLIST key
@@ -633,6 +636,7 @@ _ORDER_BY_MAP: dict[str, str] = {
     "due": "target_date",
     "completed": "completed_at",
     "actual_end_date": "actual_end_date",
+    "review_date": "review_date",
     "key": "sequence_id",
     "assignee": "assignees__first_name",
     "label": "labels__name",

@@ -174,6 +174,8 @@ const ISSUE_ORDERBY_KEY: Record<TIssueOrderByOptions, keyof TIssue> = {
   "-target_date": "target_date",
   actual_end_date: "actual_end_date",
   "-actual_end_date": "actual_end_date",
+  review_date: "review_date",
+  "-review_date": "review_date",
   estimate_point__key: "estimate_point",
   "-estimate_point__key": "estimate_point",
   start_date: "start_date",

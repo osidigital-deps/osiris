@@ -313,6 +313,7 @@ export const getComputedDisplayProperties = (
   lead: displayProperties?.lead ?? true,
   reviewer: displayProperties?.reviewer ?? true,
   actual_end_date: displayProperties?.actual_end_date ?? true,
+  review_date: displayProperties?.review_date ?? true,
 });
 
 export const generateWorkItemLink = ({

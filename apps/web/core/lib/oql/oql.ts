@@ -367,6 +367,16 @@ export const OQL_PRIMARY_FIELDS: readonly TOqlFieldMeta[] = [
     supportsEmpty: true,
   },
   {
+    canonical: "review_date",
+    displayName: "reviewDate",
+    category: "date",
+    description: "Review date",
+    allowedOps: COMPARE_OP_LIST,
+    allowIn: true,
+    orderByField: "review_date",
+    supportsEmpty: true,
+  },
+  {
     canonical: "has_subtasks",
     displayName: "hasSubtasks",
     category: "boolean",
@@ -500,6 +510,8 @@ const ALIAS_TO_CANONICAL: Record<string, string> = {
   resolutiondate: "completed",
   actualenddate: "actual_end_date",
   actual_end_date: "actual_end_date",
+  reviewdate: "review_date",
+  review_date: "review_date",
   hassubtasks: "has_subtasks",
   has_subtasks: "has_subtasks",
   subtask: "subtask",
@@ -516,7 +528,15 @@ const ALIAS_TO_CANONICAL: Record<string, string> = {
   is_blocked: "is_blocked",
 };
 
-const DATE_CANONICAL_FIELDS = new Set(["created", "updated", "start_date", "due", "completed", "actual_end_date"]);
+const DATE_CANONICAL_FIELDS = new Set([
+  "created",
+  "updated",
+  "start_date",
+  "due",
+  "completed",
+  "actual_end_date",
+  "review_date",
+]);
 const DATE_FUNCTIONS = new Set([
   "today",
   "now",
@@ -1445,6 +1465,7 @@ function valueSuggestionsForField(
     case "due":
     case "completed":
     case "actual_end_date":
+    case "review_date":
       return [
         { label: "today()", insertText: "today()", detail: "Start/end of today", kind: "function" },
         { label: "now()", insertText: "now()", detail: "Current timestamp", kind: "function" },

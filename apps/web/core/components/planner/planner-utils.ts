@@ -37,6 +37,7 @@ export type TPlannerIssue = {
   target_date: string | null;
   completed_at: string | null;
   actual_end_date?: string | null;
+  review_date?: string | null;
   sort_order: number;
 };
 

@@ -25,6 +25,7 @@ ISSUE_ORDER_BY_ALLOWLIST = frozenset({
     "start_date",
     "completed_at",
     "actual_end_date",
+    "review_date",
     "archived_at",
     "priority",
     "state__name",

@@ -139,3 +139,30 @@ export const IssueActualEndDateActivity = observer(function IssueActualEndDateAc
     </IssueActivityBlockComponent>
   );
 });
+
+export const IssueReviewDateActivity = observer(function IssueReviewDateActivity(props: TProps) {
+  const { activityId, ends } = props;
+  const {
+    activity: { getActivityById },
+  } = useIssueDetail();
+  const activity = getActivityById(activityId);
+  if (!activity) return <></>;
+  return (
+    <IssueActivityBlockComponent
+      icon={<CalendarCheck className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />}
+      activityId={activityId}
+      ends={ends}
+    >
+      <>
+        {activity.new_value ? (
+          <>
+            set the review date to{" "}
+            <span className="font-medium text-primary">{renderFormattedDate(activity.new_value)}</span>.
+          </>
+        ) : (
+          <>cleared the review date.</>
+        )}
+      </>
+    </IssueActivityBlockComponent>
+  );
+});

@@ -54,6 +54,8 @@ export type TIssueOrderByOptions =
   | "-target_date"
   | "actual_end_date"
   | "-actual_end_date"
+  | "review_date"
+  | "-review_date"
   | "estimate_point__key"
   | "-estimate_point__key"
   | "start_date"
@@ -198,6 +200,7 @@ export interface IIssueDisplayProperties {
   lead?: boolean;
   reviewer?: boolean;
   actual_end_date?: boolean;
+  review_date?: boolean;
 }
 
 export type TIssueKanbanFilters = {

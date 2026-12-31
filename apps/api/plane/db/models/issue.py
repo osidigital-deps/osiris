@@ -162,6 +162,8 @@ class Issue(ChangeTrackerMixin, ProjectBaseModel):
     completed_at = models.DateTimeField(null=True)
     # fork: the day the work actually finished; filled in when the item is completed, editable afterwards
     actual_end_date = models.DateField(null=True, blank=True)
+    # fork: the day the work item is to be reviewed
+    review_date = models.DateField(null=True, blank=True)
     archived_at = models.DateField(null=True)
     is_draft = models.BooleanField(default=False)
     external_source = models.CharField(max_length=255, null=True, blank=True)

@@ -433,6 +433,36 @@ def track_actual_end_date(
         )
 
 
+# Track changes in the review date (fork)
+def track_review_date(
+    requested_data,
+    current_instance,
+    issue_id,
+    project_id,
+    workspace_id,
+    actor_id,
+    issue_activities,
+    epoch,
+):
+    old = current_instance.get("review_date")
+    new = requested_data.get("review_date")
+    if old != new:
+        issue_activities.append(
+            IssueActivity(
+                issue_id=issue_id,
+                actor_id=actor_id,
+                verb="updated",
+                old_value=old if old is not None else "",
+                new_value=new if new is not None else "",
+                field="review_date",
+                project_id=project_id,
+                workspace_id=workspace_id,
+                comment="updated the review date to",
+                epoch=epoch,
+            )
+        )
+
+
 # Track changes in issue start date
 def track_start_date(
     requested_data,
@@ -809,6 +839,7 @@ def update_issue_activity(
         "target_date": track_target_date,
         "start_date": track_start_date,
         "actual_end_date": track_actual_end_date,
+        "review_date": track_review_date,
         "label_ids": track_labels,
         "assignee_ids": track_assignees,
         "lead_id": track_lead,

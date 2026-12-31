@@ -74,6 +74,8 @@ export type TBaseIssue = {
   completed_at: string | null;
   /** fork: the day the work actually finished */
   actual_end_date?: string | null;
+  /** fork: the day the work item is to be reviewed */
+  review_date?: string | null;
   archived_at: string | null;
 
   created_by: string;
