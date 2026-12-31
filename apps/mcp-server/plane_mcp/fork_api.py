@@ -13,7 +13,7 @@ from plane.models.work_items import CreateWorkItem, UpdateWorkItem
 
 # Work item fields the fork adds. The upstream request models ignore unknown fields, so these subclasses declare
 # them; the API validates them (lead and reviewer must be project members, held_for a work item in the workspace).
-FORK_WORK_ITEM_FIELDS = ("lead", "reviewer", "held_for", "actual_end_date", "completed_at")
+FORK_WORK_ITEM_FIELDS = ("lead", "reviewer", "held_for", "actual_end_date", "review_date", "completed_at")
 
 
 class ForkCreateWorkItem(CreateWorkItem):
@@ -21,6 +21,7 @@ class ForkCreateWorkItem(CreateWorkItem):
     reviewer: str | None = None
     held_for: str | None = None
     actual_end_date: str | None = None
+    review_date: str | None = None
     completed_at: str | None = None
 
 
@@ -29,6 +30,7 @@ class ForkUpdateWorkItem(UpdateWorkItem):
     reviewer: str | None = None
     held_for: str | None = None
     actual_end_date: str | None = None
+    review_date: str | None = None
     completed_at: str | None = None
 
 

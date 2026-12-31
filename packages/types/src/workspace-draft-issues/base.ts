@@ -24,6 +24,7 @@ export type TWorkspaceDraftIssue = {
 
   start_date: string | undefined;
   target_date: string | undefined;
+  review_date?: string | null;
   completed_at: string | undefined;
 
   created_at: string;

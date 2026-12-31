@@ -253,6 +253,25 @@ export const IssueDefaultProperties = observer(function IssueDefaultProperties(p
           </div>
         )}
       />
+      <Controller
+        control={control}
+        name="review_date"
+        render={({ field: { value, onChange } }) => (
+          <div className="h-7">
+            <DateDropdown
+              value={value ?? null}
+              onChange={(date) => {
+                onChange(date ? renderFormattedPayloadDate(date) : null);
+                handleFormChange();
+              }}
+              buttonVariant="border-with-text"
+              minDate={minDate ?? undefined}
+              placeholder={t("common.order_by.review_date")}
+              tabIndex={getIndex("review_date")}
+            />
+          </div>
+        )}
+      />
       {projectDetails?.cycle_view && (
         <Controller
           control={control}

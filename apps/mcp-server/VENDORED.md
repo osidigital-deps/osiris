@@ -8,7 +8,7 @@ OSI changes cover the fork's additions, through the fork's public API (`/api/v1`
 
 | Tool | Adds |
 | --- | --- |
-| `workitem` | `lead`, `reviewer`, `held_for`, `actual_end_date` on create/update; `hold`, `resume`, `move_targets`, `move` |
+| `workitem` | `lead`, `reviewer`, `held_for`, `actual_end_date`, `review_date` on create/update; `hold`, `resume`, `move_targets`, `move` |
 | `custom_property` (new) | definitions and values: `list`, `get_values`, `set_values`, `create`, `update`, `delete` |
 | `timesheet` (new) | log time, weekly timesheet, submit/withdraw, review (approve/reject), reports, OSI summary, activities |
 | `team` (new) | `workload`, `team_metrics`, `dora_metrics` (read-only) |

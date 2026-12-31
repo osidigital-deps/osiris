@@ -91,3 +91,28 @@ class TestReviewDate:
         row = IssueExportSchema().serialize(issue, fields=["review_date"])
         assert IssueExportSchema._declared_fields["review_date"].label == "Review Date"
         assert row["review_date"] == "Fri, 15 Jan 2027"
+
+    @pytest.mark.django_db
+    def test_set_on_creation(self, session_client, workspace, project, issue):
+        response = session_client.post(
+            _url(workspace.slug, project.id), {"name": "new", "review_date": "2027-03-01"}, format="json"
+        )
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["review_date"] == "2027-03-01"
+
+    @pytest.mark.django_db
+    def test_a_draft_keeps_it_through_to_the_work_item(self, session_client, workspace, project, issue):
+        drafts = f"/api/workspaces/{workspace.slug}/draft-issues/"
+        payload = {"name": "draft", "project_id": str(project.id), "review_date": "2027-03-02"}
+        created = session_client.post(drafts, payload, format="json")
+        assert created.status_code == status.HTTP_201_CREATED
+        assert created.json()["review_date"] == "2027-03-02"
+        draft_id = created.json()["id"]
+        assert session_client.get(f"{drafts}{draft_id}/").json()["review_date"] == "2027-03-02"
+        assert [r["review_date"] for r in _rows(session_client.get(drafts))] == ["2027-03-02"]
+
+        moved = session_client.post(
+            f"/api/workspaces/{workspace.slug}/draft-to-issue/{draft_id}/", payload, format="json"
+        )
+        assert moved.status_code == status.HTTP_201_CREATED
+        assert Issue.objects.get(pk=moved.json()["id"]).review_date.isoformat() == "2027-03-02"
